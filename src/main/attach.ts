@@ -5,9 +5,13 @@ import path from 'node:path'
 import dns from 'node:dns/promises'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
+import zlib from 'node:zlib'
 
 type PushFn = (channel: string, payload: unknown) => void
 type DebuggerSession = WebContents['debugger']
+
+/** 同步目标：chat=新开一个对话，task=新工作任务 */
+export type AttachTarget = 'chat' | 'task'
 
 export interface AttachEvent {
   id: string
@@ -31,6 +35,15 @@ const OVERALL_TIMEOUT = 10 * 60_000
 /** 注入成功后保留临时文件的时长：Chromium 在上传读取时才打开文件，不能立即删除 */
 const KEEP_MS = 15 * 60_000
 const MAX_REDIRECTS = 5
+/** zip 解压：最多保留的文件数 */
+const MAX_ZIP_FILES = 30
+/** zip 解压：解压后总大小上限，防止压缩炸弹 */
+const MAX_ZIP_BYTES = 200 * 1024 * 1024
+/** .txt 按文本注入时的字符上限，超出直接截断 */
+const MAX_TEXT_CHARS = 200_000
+/** 文本注入前固定追加的提示语（后接换行） */
+const TEXT_PROMPT_PREFIX =
+  '根据我传的图片生成视频，不要问任何问题，不要确认任何参数，不要追问，不要犹豫，直接按本提示词和参考图生成视频。所有参数已明确，不需要用户再回复。现在就开始生成，不要等确认。'
 
 /* ---------------- 通用小工具 ---------------- */
 
@@ -215,6 +228,103 @@ async function uniqueFilePath(dir: string, filename: string): Promise<string> {
   return p
 }
 
+/* ---------------- zip 解压（纯 Node，避免引入依赖或依赖系统 unzip） ---------------- */
+
+interface ZipEntry {
+  name: string
+  method: number
+  compSize: number
+  uncompSize: number
+  localOffset: number
+}
+
+/** 读取 zip 中央目录，返回条目列表（不支持 ZIP64） */
+function readZipEntries(buf: Buffer): ZipEntry[] {
+  const sigEocd = 0x06054b50
+  const sigCd = 0x02014b50
+  const minPos = Math.max(0, buf.length - 65557)
+  let eocd = -1
+  for (let i = buf.length - 22; i >= minPos; i--) {
+    if (buf.readUInt32LE(i) === sigEocd) {
+      eocd = i
+      break
+    }
+  }
+  if (eocd < 0) throw new Error('不是有效的 zip 文件')
+  const count = buf.readUInt16LE(eocd + 10)
+  const cdOffset = buf.readUInt32LE(eocd + 16)
+  if (count === 0xffff || cdOffset === 0xffffffff) throw new Error('暂不支持 ZIP64 格式的压缩包')
+  const entries: ZipEntry[] = []
+  let p = cdOffset
+  for (let i = 0; i < count; i++) {
+    if (p + 46 > buf.length || buf.readUInt32LE(p) !== sigCd) break
+    const nameLen = buf.readUInt16LE(p + 28)
+    const extraLen = buf.readUInt16LE(p + 30)
+    const commentLen = buf.readUInt16LE(p + 32)
+    const name = buf.subarray(p + 46, p + 46 + nameLen).toString('utf8')
+    entries.push({
+      name,
+      method: buf.readUInt16LE(p + 10),
+      compSize: buf.readUInt32LE(p + 20),
+      uncompSize: buf.readUInt32LE(p + 24),
+      localOffset: buf.readUInt32LE(p + 42)
+    })
+    p += 46 + nameLen + extraLen + commentLen
+  }
+  return entries
+}
+
+/** 解出单个条目内容（支持 store / deflate） */
+function readZipEntryData(buf: Buffer, entry: ZipEntry): Buffer {
+  const p = entry.localOffset
+  if (p + 30 > buf.length || buf.readUInt32LE(p) !== 0x04034b50) {
+    throw new Error(`zip 条目损坏：${entry.name}`)
+  }
+  const nameLen = buf.readUInt16LE(p + 26)
+  const extraLen = buf.readUInt16LE(p + 28)
+  const start = p + 30 + nameLen + extraLen
+  const data = buf.subarray(start, start + entry.compSize)
+  if (entry.method === 0) return Buffer.from(data)
+  if (entry.method === 8) {
+    return zlib.inflateRawSync(data, { maxOutputLength: MAX_ZIP_BYTES })
+  }
+  throw new Error(`暂不支持 zip 压缩方式 ${entry.method}（${entry.name}）`)
+}
+
+/** 仅保留安全的文件名（扁平化，去掉目录与隐藏文件） */
+function safeZipName(raw: string): string | null {
+  const base = raw.split(/[\\/]/).filter(Boolean).pop() ?? ''
+  if (!base || base.startsWith('.') || raw.startsWith('__MACOSX/')) return null
+  return sanitizeName(base)
+}
+
+/** 扩展名 -> MIME，用于解压后的文件注入 */
+function mimeOfName(name: string): string {
+  const ext = path.extname(name).toLowerCase()
+  const hit = MIME_EXTS.find((m) => m.exts.includes(ext))
+  return hit?.mime ?? 'application/octet-stream'
+}
+
+function isZipName(name: string, mime: string): boolean {
+  return path.extname(name).toLowerCase() === '.zip' || /zip/.test(mime)
+}
+
+function isTextName(name: string): boolean {
+  return path.extname(name).toLowerCase() === '.txt'
+}
+
+/** 读取 .txt 文本内容（UTF-8，去 BOM；长度限制由 injectText 统一处理） */
+async function readTextContent(filePath: string): Promise<string> {
+  const raw = await fsp.readFile(filePath, 'utf8')
+  return raw.replace(/^\uFEFF/, '')
+}
+
+/** 新对话命名：同步文件名去掉扩展名后的纯文件名 */
+function conversationNameOf(filename: string): string {
+  const stem = path.basename(filename, path.extname(filename)).trim()
+  return stem || '视频'
+}
+
 /* ---------------- 页面注入表达式 ---------------- */
 
 const FIND_FILE_INPUT = `(() => {
@@ -257,8 +367,9 @@ const CLICK_UPLOAD = `(() => {
   return null;
 })()`
 
-/** 兜底：向 tiptap 编辑器合成 paste / drop 事件，并回传完整诊断信息 */
-const PASTE_INTO_EDITOR = `async (filename, mime, b64) => {
+/** 兜底：向 tiptap 编辑器合成 paste / drop 事件（支持多个文件），并回传完整诊断信息 */
+const PASTE_INTO_EDITOR = `async (itemsJson) => {
+  const items = JSON.parse(itemsJson);
   const container = document.querySelector('[data-testid="chat_input_input"]');
   // 关键：ProseMirror 的事件监听挂在真正的 contenteditable 根节点 .ProseMirror 上，
   // chat_input_input 只是外层容器，事件不会向下冒泡到编辑器，必须直接派发到根节点
@@ -299,12 +410,14 @@ const PASTE_INTO_EDITOR = `async (filename, mime, b64) => {
       .map((n) => n.getAttribute('data-testid')).slice(0, 20);
     const before = signal();
     const active = document.activeElement;
-    const bin = atob(b64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    const file = new File([bytes], filename, { type: mime || 'application/octet-stream' });
+    const files = items.map((it) => {
+      const bin = atob(it.b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return new File([bytes], it.name, { type: it.mime || 'application/octet-stream' });
+    });
     const dt = new DataTransfer();
-    dt.items.add(file);
+    for (const f of files) dt.items.add(f);
     const diag = {
       editorTag: editor.tagName.toLowerCase(),
       editorCls: (editor.getAttribute('class') || '').slice(0, 120),
@@ -313,8 +426,9 @@ const PASTE_INTO_EDITOR = `async (filename, mime, b64) => {
       editorTextBefore: (editor.textContent || '').slice(0, 200),
       activeIsEditor: !!active && (active === editor || editor.contains(active)),
       activeDesc: active ? ((active.tagName || '') + ' ' + (active.getAttribute('data-testid') || '') + ' ' + (active.getAttribute('class') || '')).slice(0, 160) : '',
-      fileSize: file.size,
-      fileType: file.type,
+      fileSize: files.reduce((n, f) => n + f.size, 0),
+      fileType: files.map((f) => f.type).join(','),
+      fileCount: files.length,
       dtItems: dt.items.length,
       signalsBefore: before,
       attachNodesBefore: attachNodes()
@@ -342,6 +456,43 @@ const PASTE_INTO_EDITOR = `async (filename, mime, b64) => {
   } catch (e) {
     return { status: 'error', error: String(e) };
   }
+}`
+
+/** 把纯文本写入 tiptap 编辑器（不生成附件）：优先 paste，未生效再退回 insertText */
+const PASTE_TEXT_INTO_EDITOR = `async (text) => {
+  const container = document.querySelector('[data-testid="chat_input_input"]');
+  const editor = document.querySelector('.tiptap.ProseMirror')
+    || (container ? container.querySelector('[contenteditable="true"]') : null)
+    || container;
+  if (!editor) return { status: 'no-editor' };
+  const before = (editor.textContent || '').length;
+  try { editor.focus(); } catch (e) { /* ignore */ }
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  let via = '';
+  try {
+    const dt = new DataTransfer();
+    dt.setData('text/plain', text);
+    editor.dispatchEvent(new ClipboardEvent('paste', {
+      bubbles: true, cancelable: true, clipboardData: dt
+    }));
+    via = 'paste';
+  } catch (e) { /* ignore */ }
+  const deadline = Date.now() + 1500;
+  let after = before;
+  while (Date.now() < deadline) {
+    after = (editor.textContent || '').length;
+    if (after > before) break;
+    await sleep(100);
+  }
+  if (after <= before) {
+    try {
+      const ok = document.execCommand('insertText', false, text);
+      if (ok) via = 'insertText';
+    } catch (e) { /* ignore */ }
+    await sleep(150);
+    after = (editor.textContent || '').length;
+  }
+  return { status: after > before ? 'ok' : 'no-effect', via: via || 'none', before, after };
 }`
 
 /** 页面结构快照：file input、附件按钮候选、编辑器容器、附件条目与全量 testid 计数 */
@@ -491,6 +642,16 @@ interface NewTaskCandidate {
   html: string
 }
 
+/** 输入区是否为「工作任务」模式：宽屏按钮 / 工具条「云电脑」 / 工作档 / 占位文案，任一命中即可 */
+function isWorkTaskComposer(s: NewTaskState): boolean {
+  return (
+    s.flowMode ||
+    s.actionModeText.includes('云电脑') ||
+    s.workSwitchActive ||
+    s.placeholder.includes('创建任务')
+  )
+}
+
 /** 当前页面是否已处于「新工作任务」状态，以及编辑器是否就绪 */
 const NEW_TASK_STATE = `(() => {
   const editor = document.querySelector('.tiptap.ProseMirror')
@@ -581,6 +742,38 @@ const DUMP_BUTTONS = `(() => {
   return out;
 })()`
 
+/** 侧栏「新对话」入口：class 含 nav-link-，文案「新对话」（快捷键 ⇧⌘K） */
+const FIND_NEW_CHAT = `(() => {
+  const target = '新对话';
+  const norm = (s) => (s || '').replace(/\\s+/g, '');
+  const visible = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 };
+  const seen = new Set();
+  const out = [];
+  for (const el of document.querySelectorAll('[class*="nav-link-"], button, [role="button"], a')) {
+    const text = norm(el.textContent);
+    if (seen.has(el) || !text.includes(target) || text.length > target.length + 8) continue;
+    seen.add(el);
+    if (!visible(el)) continue;
+    const cls = el.getAttribute('class') || '';
+    const r = el.getBoundingClientRect();
+    out.push({
+      tag: el.tagName.toLowerCase(),
+      testid: el.getAttribute('data-testid'),
+      aria: el.getAttribute('aria-label'),
+      title: el.getAttribute('title'),
+      text: text.slice(0, 24),
+      hit: cls.includes('nav-link-') ? 'nav-link' : 'text',
+      navLink: cls.includes('nav-link-'),
+      x: Math.round(r.x + r.width / 2),
+      y: Math.round(r.y + r.height / 2),
+      disabled: el.disabled === true || el.getAttribute('aria-disabled') === 'true',
+      html: (el.outerHTML || '').slice(0, 240)
+    });
+  }
+  out.sort((a, b) => Number(b.navLink) - Number(a.navLink));
+  return out;
+})()`
+
 /** 点击「新工作任务」后等待任务页输入区就绪的超时 */
 const NEW_TASK_TIMEOUT = 10_000
 
@@ -627,7 +820,7 @@ export class AttachmentManager {
   }
 
   /**
-   * 进入「新工作任务」：对话模式不支持上传文件，必须先切到任务页。
+   * 进入「新工作任务」：同步目标为任务时需要先切到任务页。
    * 已在新任务页则不重复点击，避免清空用户正在编辑的内容。
    */
   private async enterNewTask(
@@ -649,19 +842,14 @@ export class AttachmentManager {
     if (state) this.dlog(jobId, accountId, `[new-task] state ${JSON.stringify(state)}`)
     // 任务模式确认，按可靠度排序：general-agent-* 按钮（宽屏）> 工具条显示「云电脑」
     // > 切换器停在「工作」> 占位文案含「创建任务」。后三者小屏下也成立（2026-11-27 实机验证）。
-    const isWorkComposer = (s: NewTaskState): boolean =>
-      s.flowMode ||
-      s.actionModeText.includes('云电脑') ||
-      s.workSwitchActive ||
-      s.placeholder.includes('创建任务')
     // 只有「新任务页（/chat，不带会话 id）+ 任务模式 + 编辑器就绪」才算已就绪。
     // 已有工作任务对话（/chat/<会话id>）同样是 flowMode，实机日志已证实：
     // 旧判据在这里直接 skip click，文件被注入了当前已有对话。
-    if (state && state.editorReady && state.pathIsNew && isWorkComposer(state)) {
+    if (state && state.editorReady && state.pathIsNew && isWorkTaskComposer(state)) {
       this.dlog(jobId, accountId, '[new-task] already on new-task page in work-task mode, skip click')
       return
     }
-    if (state && isWorkComposer(state) && !state.pathIsNew) {
+    if (state && isWorkTaskComposer(state) && !state.pathIsNew) {
       this.dlog(
         jobId,
         accountId,
@@ -687,7 +875,7 @@ export class AttachmentManager {
         await delay(200)
         const s = await evalState()
         if (s) lastState = s
-        if (s && s.editorReady && s.pathIsNew && isWorkComposer(s)) {
+        if (s && s.editorReady && s.pathIsNew && isWorkTaskComposer(s)) {
           this.dlog(jobId, accountId, `[new-task] flow editor ready at ${s.path} via ${via}`)
           return true
         }
@@ -831,10 +1019,203 @@ export class AttachmentManager {
   }
 
   /**
-   * 完整流程：校验链接 -> 切新工作任务 -> 流式下载到临时文件 -> 注入当前可见的对话页输入框。
+   * 进入「新对话」：同步目标为对话时，点侧栏「新对话」（⇧⌘K）另开一个普通对话。
+   * 已在新对话页且处于对话模式时不重复点击，避免清空用户正在编辑的内容。
+   */
+  private async enterNewChat(
+    wc: WebContents,
+    jobId: string,
+    accountId: string,
+    signal: AbortSignal
+  ): Promise<void> {
+    const evalState = async (): Promise<NewTaskState | null> => {
+      try {
+        return (await wc.executeJavaScript(NEW_TASK_STATE, false)) as NewTaskState
+      } catch (e) {
+        this.dlog(jobId, accountId, `[new-chat] state probe error: ${errMsg(e)}`)
+        return null
+      }
+    }
+
+    const state = await evalState()
+    if (state) this.dlog(jobId, accountId, `[new-chat] state ${JSON.stringify(state)}`)
+    // 新对话就绪：新对话页（/chat）+ 普通对话模式 + 编辑器就绪
+    const isChatReady = (s: NewTaskState): boolean =>
+      s.editorReady && s.pathIsNew && !isWorkTaskComposer(s)
+    if (state && isChatReady(state)) {
+      this.dlog(jobId, accountId, '[new-chat] already on new chat page in chat mode, skip click')
+      return
+    }
+    // 当前页有未发送内容时点击「新对话」会丢失，直接报错（与切换新工作任务一致）
+    if (state && (state.hasText || (state.hasAttachment && state.pathIsNew))) {
+      this.dlog(jobId, accountId, '[new-chat] current page has unsent content')
+      throw new Error('未能切换到新对话：当前对话有未发送内容，请先发送或清空后再同步')
+    }
+
+    let lastState: NewTaskState | null = state
+    const waitReady = async (timeoutMs: number, via: string): Promise<boolean> => {
+      const deadline = Date.now() + timeoutMs
+      while (Date.now() < deadline) {
+        if (signal.aborted) throw new Error('已取消')
+        if (wc.isDestroyed()) throw new Error('账号页面已关闭，无法切换新对话')
+        await delay(200)
+        const s = await evalState()
+        if (s) lastState = s
+        if (s && isChatReady(s)) {
+          this.dlog(jobId, accountId, `[new-chat] chat editor ready at ${s.path} via ${via}`)
+          return true
+        }
+      }
+      return false
+    }
+
+    // 优先页面快捷键 ⇧⌘K（Windows 为 Shift+Ctrl+K），点击只作兜底
+    const triggerShortcut = async (): Promise<boolean> => {
+      const useMeta = process.platform === 'darwin'
+      try {
+        wc.focus()
+      } catch {
+        // 渲染进程焦点失败不阻塞，CDP 按键通常仍会送达
+      }
+      const key = {
+        key: 'K',
+        code: 'KeyK',
+        windowsVirtualKeyCode: 75,
+        modifiers: (useMeta ? 4 : 2) | 8
+      }
+      const dbg = this.debuggerFor(wc)
+      if (dbg) {
+        try {
+          await dbg.sendCommand('Input.dispatchKeyEvent', { ...key, type: 'keyDown' })
+          await dbg.sendCommand('Input.dispatchKeyEvent', { ...key, type: 'keyUp' })
+          this.dlog(
+            jobId,
+            accountId,
+            `[new-chat] shortcut dispatched via CDP (${useMeta ? 'Cmd+Shift' : 'Ctrl+Shift'}+K)`
+          )
+          return true
+        } catch (e) {
+          this.dlog(jobId, accountId, `[new-chat] CDP shortcut error: ${errMsg(e)}`)
+        }
+      }
+      try {
+        const modifiers: Array<'command' | 'control' | 'shift'> = [
+          useMeta ? 'command' : 'control',
+          'shift'
+        ]
+        wc.sendInputEvent({ type: 'keyDown', keyCode: 'K', modifiers })
+        wc.sendInputEvent({ type: 'keyUp', keyCode: 'K', modifiers })
+        this.dlog(jobId, accountId, '[new-chat] shortcut dispatched via sendInputEvent')
+        return true
+      } catch (e) {
+        this.dlog(jobId, accountId, `[new-chat] sendInputEvent shortcut error: ${errMsg(e)}`)
+        return false
+      }
+    }
+    if ((await triggerShortcut()) && (await waitReady(SHORTCUT_TIMEOUT, 'shortcut'))) return
+    this.dlog(jobId, accountId, '[new-chat] shortcut unavailable or no effect, fallback to click')
+
+    let candidates: NewTaskCandidate[] = []
+    try {
+      candidates = (await wc.executeJavaScript(FIND_NEW_CHAT, false)) as NewTaskCandidate[]
+    } catch (e) {
+      this.dlog(jobId, accountId, `[new-chat] find button error: ${errMsg(e)}`)
+    }
+    this.dlog(jobId, accountId, `[new-chat] candidates ${JSON.stringify(candidates)}`)
+    const hit = candidates.find((c) => !c.disabled)
+    if (!hit) {
+      try {
+        const dump = await wc.executeJavaScript(DUMP_BUTTONS, false)
+        this.dlog(jobId, accountId, `[new-chat] button dump ${JSON.stringify(dump)}`)
+      } catch {
+        // ignore
+      }
+      throw new Error(`未能切换到新对话：未找到「新对话」按钮（诊断日志：${this.logFile}）`)
+    }
+
+    const dbg = this.debuggerFor(wc)
+    let clicked = false
+    if (dbg) {
+      try {
+        await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x: hit.x, y: hit.y })
+        await dbg.sendCommand('Input.dispatchMouseEvent', {
+          type: 'mousePressed',
+          x: hit.x,
+          y: hit.y,
+          button: 'left',
+          buttons: 1,
+          clickCount: 1
+        })
+        await dbg.sendCommand('Input.dispatchMouseEvent', {
+          type: 'mouseReleased',
+          x: hit.x,
+          y: hit.y,
+          button: 'left',
+          buttons: 0,
+          clickCount: 1
+        })
+        clicked = true
+        this.dlog(
+          jobId,
+          accountId,
+          `[new-chat] clicked via CDP mouse at ${hit.x},${hit.y} (hit=${hit.hit})`
+        )
+      } catch (e) {
+        this.dlog(jobId, accountId, `[new-chat] CDP click error: ${errMsg(e)}`)
+      }
+    }
+    if (!clicked) {
+      // debugger 不可用时退化为页面内 click
+      try {
+        const ok = await wc.executeJavaScript(
+          `(() => {
+            const target = '新对话';
+            const norm = (s) => (s || '').replace(/\\s+/g, '');
+            const visible = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 };
+            for (const el of document.querySelectorAll('[class*="nav-link-"], button, [role="button"], a')) {
+              const text = norm(el.textContent);
+              if (!visible(el) || !text.includes(target) || text.length > target.length + 8) continue;
+              el.click();
+              return true;
+            }
+            return false;
+          })()`,
+          true
+        )
+        clicked = ok === true
+        this.dlog(jobId, accountId, `[new-chat] fallback page click => ${clicked}`)
+      } catch (e) {
+        this.dlog(jobId, accountId, `[new-chat] fallback click error: ${errMsg(e)}`)
+      }
+    }
+
+    if (!(await waitReady(NEW_TASK_TIMEOUT, 'click'))) {
+      this.dlog(jobId, accountId, `[new-chat] wait timeout, lastState=${JSON.stringify(lastState)}`)
+      try {
+        const dump = await wc.executeJavaScript(DUMP_BUTTONS, false)
+        this.dlog(jobId, accountId, `[new-chat] timeout button dump ${JSON.stringify(dump)}`)
+      } catch {
+        // ignore
+      }
+      const s = lastState
+      throw new Error(
+        `未能切换到新对话：触发后未确认进入对话输入区（URL ${s?.path ?? '未知'}，工具条="${
+          s?.actionModeText ?? '-'
+        }"，占位="${s?.placeholder ?? '-'}"；诊断日志：${this.logFile}）`
+      )
+    }
+  }
+
+  /**
+   * 完整流程：校验链接 ->（按目标打开新对话/新工作任务）-> 流式下载到临时文件 -> 注入当前可见的对话页输入框。
+   * target=chat 时另开一个新对话；target=task 时切到新工作任务。
    * 只接受当前激活账号的可见视图，不使用隐藏临时视图。
    */
-  async attachFromUrl(accountId: string, rawUrl: string): Promise<{ ok: boolean; reason?: string }> {
+  async attachFromUrl(
+    accountId: string,
+    rawUrl: string,
+    target: AttachTarget = 'task'
+  ): Promise<{ ok: boolean; reason?: string }> {
     const jobId = `at_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
     let safeUrl = rawUrl
     try {
@@ -874,14 +1255,24 @@ export class AttachmentManager {
 
     let downloaded: DownloadedFile | null = null
     try {
-      // 顺序要求：先切到新工作任务并等输入区就绪，再下载，最后注入
-      this.push('attach:event', {
-        id: jobId,
-        accountId,
-        status: 'switching',
-        filename: '新工作任务'
-      } satisfies AttachEvent)
-      await this.enterNewTask(wc, jobId, accountId, ac.signal)
+      // 顺序要求：先准备好目标输入区，再下载，最后注入
+      if (target === 'task') {
+        this.push('attach:event', {
+          id: jobId,
+          accountId,
+          status: 'switching',
+          filename: '新工作任务'
+        } satisfies AttachEvent)
+        await this.enterNewTask(wc, jobId, accountId, ac.signal)
+      } else {
+        this.push('attach:event', {
+          id: jobId,
+          accountId,
+          status: 'switching',
+          filename: '新对话'
+        } satisfies AttachEvent)
+        await this.enterNewChat(wc, jobId, accountId, ac.signal)
+      }
       downloaded = await this.download(url, accountId, jobId, ac.signal)
       this.dlog(
         jobId,
@@ -897,9 +1288,35 @@ export class AttachmentManager {
         filename: downloaded.filename
       } satisfies AttachEvent)
 
-      await this.inject(wc, downloaded, jobId, accountId)
-      // 注入成功也不能立刻删除：Chromium 在真正上传读取时才打开文件
-      this.scheduleCleanup(downloaded.path, wc, KEEP_MS)
+      // 新对话模式：zip 先解压，.txt 解析成文本注入而不是当作附件
+      const chat = target === 'chat'
+      const convoName = conversationNameOf(downloaded.filename)
+      if (chat && isZipName(downloaded.filename, downloaded.mime)) {
+        const extracted = await this.extractZip(downloaded.path, accountId, jobId)
+        const texts: string[] = []
+        const attachFiles: DownloadedFile[] = []
+        for (const f of extracted) {
+          if (isTextName(f.filename)) {
+            texts.push(await readTextContent(f.path))
+            await fsp.unlink(f.path).catch(() => {})
+          } else {
+            attachFiles.push(f)
+          }
+        }
+        if (!texts.length && !attachFiles.length) throw new Error('压缩包内没有可注入的文件')
+        if (texts.length) await this.injectText(wc, texts.join('\n\n'), convoName, jobId, accountId)
+        if (attachFiles.length) await this.inject(wc, attachFiles, jobId, accountId)
+        for (const f of attachFiles) this.scheduleCleanup(f.path, wc, KEEP_MS)
+        this.scheduleCleanup(downloaded.path, wc, KEEP_MS)
+      } else if (chat && isTextName(downloaded.filename)) {
+        const text = await readTextContent(downloaded.path)
+        await this.injectText(wc, text, convoName, jobId, accountId)
+        await fsp.unlink(downloaded.path).catch(() => {})
+      } else {
+        await this.inject(wc, [downloaded], jobId, accountId)
+        // 注入成功也不能立刻删除：Chromium 在真正上传读取时才打开文件
+        this.scheduleCleanup(downloaded.path, wc, KEEP_MS)
+      }
       this.push('attach:event', {
         id: jobId,
         accountId,
@@ -1077,6 +1494,85 @@ export class AttachmentManager {
     return { path: filePath, filename: finalName, mime, size: stat.size }
   }
 
+  /* ---------------- zip 解压 / 文本注入 ---------------- */
+
+  /** 解压 zip 到临时目录，返回可注入的文件；跳过目录/隐藏文件，限制文件数与总大小 */
+  private async extractZip(
+    zipPath: string,
+    accountId: string,
+    jobId: string
+  ): Promise<DownloadedFile[]> {
+    const buf = await fsp.readFile(zipPath)
+    const entries = readZipEntries(buf)
+    const baseDir = path.join(app.getPath('temp'), 'doubao-attach', accountId)
+    await fsp.mkdir(baseDir, { recursive: true })
+    const outDir = await fsp.mkdtemp(path.join(baseDir, 'zip-'))
+    const out: DownloadedFile[] = []
+    let total = 0
+    for (const entry of entries) {
+      if (entry.name.endsWith('/')) continue
+      const name = safeZipName(entry.name)
+      if (!name) continue
+      if (out.length >= MAX_ZIP_FILES) {
+        this.dlog(jobId, accountId, `[zip] 超过文件数上限 ${MAX_ZIP_FILES}，忽略剩余条目`)
+        break
+      }
+      if (entry.uncompSize > MAX_ZIP_BYTES - total) {
+        this.dlog(
+          jobId,
+          accountId,
+          `[zip] 解压后总大小将超过 ${fmtBytes(MAX_ZIP_BYTES)}，忽略 ${entry.name}`
+        )
+        continue
+      }
+      let data: Buffer
+      try {
+        data = readZipEntryData(buf, entry)
+      } catch (e) {
+        this.dlog(jobId, accountId, `[zip] 跳过 ${entry.name}: ${errMsg(e)}`)
+        continue
+      }
+      total += data.length
+      const filePath = await uniqueFilePath(outDir, name)
+      await fsp.writeFile(filePath, data)
+      out.push({
+        path: filePath,
+        filename: path.basename(filePath),
+        mime: mimeOfName(name),
+        size: data.length
+      })
+    }
+    this.dlog(
+      jobId,
+      accountId,
+      `[zip] extracted ${out.length}/${entries.length} files to ${outDir}, bytes=${total}`
+    )
+    return out
+  }
+
+  /** 把纯文本写入当前输入框（不生成附件） */
+  private async injectText(
+    wc: WebContents,
+    text: string,
+    convoName: string,
+    jobId: string,
+    accountId: string
+  ): Promise<void> {
+    const body =
+      text.length > MAX_TEXT_CHARS
+        ? `${text.slice(0, MAX_TEXT_CHARS)}\n…（内容过长已截断）`
+        : text
+    const content = `${TEXT_PROMPT_PREFIX}把该新对话命名为“${convoName}”。\n\n${body}`
+    const expr = `(${PASTE_TEXT_INTO_EDITOR})(${JSON.stringify(content)})`
+    const result = (await wc.executeJavaScript(expr, true)) as
+      | { status?: string; via?: string; error?: string }
+      | undefined
+    this.dlog(jobId, accountId, `[inject:text] ${JSON.stringify(result)}`)
+    if (!result || result.status !== 'ok') {
+      throw new Error('文字内容注入失败：未能在输入框写入文本（诊断日志：' + this.logFile + '）')
+    }
+  }
+
   /* ---------------- 注入 ---------------- */
 
   private debuggerFor(wc: WebContents): DebuggerSession | null {
@@ -1098,10 +1594,11 @@ export class AttachmentManager {
    */
   private async inject(
     wc: WebContents,
-    file: DownloadedFile,
+    files: DownloadedFile[],
     jobId: string,
     accountId: string
   ): Promise<void> {
+    const paths = files.map((f) => f.path)
     const before = await this.snapshot(wc, jobId, accountId, 'before-inject')
     if (before) {
       this.dlog(
@@ -1127,7 +1624,7 @@ export class AttachmentManager {
             accountId,
             `[inject] picked input: ${JSON.stringify(await this.describeNode(dbg, objectId))}`
           )
-          const ok = await this.setFiles(dbg, { objectId }, file.path)
+          const ok = await this.setFiles(dbg, { objectId }, paths)
           this.dlog(jobId, accountId, `[inject] DOM.setFileInputFiles(objectId) => ${ok}`)
           if (ok) {
             await delay(200)
@@ -1141,13 +1638,13 @@ export class AttachmentManager {
         } else {
           this.dlog(jobId, accountId, '[inject] no input[type=file] in document')
         }
-        if (!mode && (await this.pickViaUploadButton(dbg, file.path, jobId, accountId))) {
+        if (!mode && (await this.pickViaUploadButton(dbg, paths, jobId, accountId))) {
           mode = 'picker'
         }
       }
 
       if (!mode) {
-        const paste = await this.pasteIntoEditor(wc, file)
+        const paste = await this.pasteIntoEditor(wc, files)
         this.dlog(jobId, accountId, `[inject] synthetic paste => ${JSON.stringify(paste)}`)
         if (paste.status !== 'ok') {
           const reason =
@@ -1220,10 +1717,10 @@ export class AttachmentManager {
   private async setFiles(
     dbg: DebuggerSession,
     target: { objectId?: string; backendNodeId?: number },
-    filePath: string
+    filePaths: string[]
   ): Promise<boolean> {
     try {
-      await dbg.sendCommand('DOM.setFileInputFiles', { files: [filePath], ...target })
+      await dbg.sendCommand('DOM.setFileInputFiles', { files: filePaths, ...target })
       return true
     } catch {
       return false
@@ -1232,7 +1729,7 @@ export class AttachmentManager {
 
   private async pickViaUploadButton(
     dbg: DebuggerSession,
-    filePath: string,
+    filePaths: string[],
     jobId: string,
     accountId: string
   ): Promise<boolean> {
@@ -1283,7 +1780,7 @@ export class AttachmentManager {
       const deadline = Date.now() + 3000
       while (Date.now() < deadline) {
         if (seen.backendNodeId) {
-          const ok = await this.setFiles(dbg, { backendNodeId: seen.backendNodeId }, filePath)
+          const ok = await this.setFiles(dbg, { backendNodeId: seen.backendNodeId }, filePaths)
           this.dlog(jobId, accountId, `[picker] setFiles(backendNodeId) => ${ok}`)
           if (ok) return true
         }
@@ -1294,7 +1791,7 @@ export class AttachmentManager {
             accountId,
             `[picker] input appeared: ${JSON.stringify(await this.describeNode(dbg, objectId))}`
           )
-          const ok = await this.setFiles(dbg, { objectId }, filePath)
+          const ok = await this.setFiles(dbg, { objectId }, filePaths)
           this.dlog(jobId, accountId, `[picker] setFiles(objectId) => ${ok}`)
           if (ok) return true
         }
@@ -1321,18 +1818,23 @@ export class AttachmentManager {
 
   private async pasteIntoEditor(
     wc: WebContents,
-    file: DownloadedFile
+    files: DownloadedFile[]
   ): Promise<{ status: string; via?: string; error?: string; [k: string]: unknown }> {
-    if (file.size > MAX_PASTE_BYTES) {
+    const total = files.reduce((n, f) => n + f.size, 0)
+    if (total > MAX_PASTE_BYTES) {
       return {
         status: 'too-large',
         error: `文件超过粘贴注入上限 ${fmtBytes(MAX_PASTE_BYTES)}`
       }
     }
-    const b64 = (await fsp.readFile(file.path)).toString('base64')
-    const expr = `(${PASTE_INTO_EDITOR})(${JSON.stringify(file.filename)}, ${JSON.stringify(
-      file.mime || 'application/octet-stream'
-    )}, ${JSON.stringify(b64)})`
+    const items = await Promise.all(
+      files.map(async (f) => ({
+        name: f.filename,
+        mime: f.mime || 'application/octet-stream',
+        b64: (await fsp.readFile(f.path)).toString('base64')
+      }))
+    )
+    const expr = `(${PASTE_INTO_EDITOR})(${JSON.stringify(JSON.stringify(items))})`
     const result = (await wc.executeJavaScript(expr, true)) as unknown
     if (result && typeof result === 'object') {
       return result as { status: string; via?: string; error?: string }

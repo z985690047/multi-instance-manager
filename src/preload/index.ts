@@ -21,8 +21,8 @@ contextBridge.exposeInMainWorld('api', {
   listArtifacts: () => ipcRenderer.invoke('artifacts:list'),
   downloadArtifact: (id: string) => ipcRenderer.invoke('artifacts:download', id),
   clearArtifacts: () => ipcRenderer.send('artifacts:clear'),
-  attachFromUrl: (accountId: string, url: string) =>
-    ipcRenderer.invoke('attach:from-url', { accountId, url }),
+  attachFromUrl: (accountId: string, url: string, target?: 'chat' | 'task') =>
+    ipcRenderer.invoke('attach:from-url', { accountId, url, target }),
   cancelAttach: (accountId: string) => ipcRenderer.send('attach:cancel', accountId),
   setBounds: (r: { x: number; y: number; width: number; height: number }) =>
     ipcRenderer.send('view:bounds', r),

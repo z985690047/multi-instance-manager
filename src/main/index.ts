@@ -123,8 +123,10 @@ function registerIpc(): void {
   ipcMain.handle('artifacts:list', () => artifacts.list())
   ipcMain.handle('artifacts:download', (_e, id: string) => artifacts.download(id))
   ipcMain.on('artifacts:clear', () => artifacts.clear())
-  ipcMain.handle('attach:from-url', (_e, p: { accountId: string; url: string }) =>
-    attachment.attachFromUrl(p.accountId, p.url)
+  ipcMain.handle(
+    'attach:from-url',
+    (_e, p: { accountId: string; url: string; target?: 'chat' | 'task' }) =>
+      attachment.attachFromUrl(p.accountId, p.url, p.target)
   )
   ipcMain.on('attach:cancel', (_e, accountId: string) => attachment.cancel(accountId))
   ipcMain.on('view:bounds', (_e, r: { x: number; y: number; width: number; height: number }) => {

@@ -513,6 +513,8 @@ export class ArtifactManager {
   private logFile: string
   private queue: (() => Promise<void>)[] = []
   private inflight = 0
+  /** 并发下载时已分配但尚未落盘的目标路径，避免同名下载选到同一文件 */
+  private reserved = new Set<string>()
 
   private cacheDir: string
   private cacheIndexFile: string
@@ -1759,7 +1761,10 @@ export class ArtifactManager {
       }
     }
     this.itemKeys.set(item.id, fresh)
-    this.items.unshift(item)
+    // 按生成时间倒序插入：后到达的历史产物也能落到正确位置，而不是永远排在最前
+    const at = this.items.findIndex((i) => i.time < item.time)
+    if (at === -1) this.items.push(item)
+    else this.items.splice(at, 0, item)
     if (this.items.length > MAX_ITEMS) {
       for (const removed of this.items.splice(MAX_ITEMS)) {
         for (const k of this.itemKeys.get(removed.id) ?? []) {
@@ -1776,7 +1781,8 @@ export class ArtifactManager {
   }
 
   list(): ArtifactItem[] {
-    return this.items
+    // 按生成时间倒序（最新在前），不依赖入库先后
+    return [...this.items].sort((a, b) => b.time - a.time)
   }
 
   get(id: string): ArtifactItem | undefined {
@@ -2219,10 +2225,18 @@ export class ArtifactManager {
         err instanceof Error ? err.message : String(err)
       )
       clearInterval(ticker)
+      // 清掉缓存复制失败留下的半截文件，回退直连时可复用原文件名
+      try {
+        if (fs.existsSync(state.savePath)) fs.unlinkSync(state.savePath)
+      } catch {
+        // ignore
+      }
+      this.releasePath(state.savePath)
       await this.streamToFile(item, name)
       return
     } finally {
       clearInterval(ticker)
+      this.releasePath(state.savePath)
       e.active = Math.max(0, e.active - 1)
       this.scheduleSaveIndex()
     }
@@ -2236,14 +2250,26 @@ export class ArtifactManager {
     this.push('download:event', { accountId, status, ...p })
   }
 
-  /** 同名文件自动编号：xxx.mp4 -> xxx (1).mp4 */
+  /**
+   * 同名文件自动编号：xxx.mp4 -> xxx (1).mp4。
+   * 并发下载时文件可能还没落盘，existsSync 无法发现冲突，
+   * 因此同时用保留集合占位，避免同名下载互相覆盖。
+   */
   private uniquePath(base: string): string {
     const dir = app.getPath('downloads')
     let p = path.join(dir, base)
     const ext = path.extname(base)
     const stem = path.basename(base, ext)
-    for (let n = 1; fs.existsSync(p); n++) p = path.join(dir, `${stem} (${n})${ext}`)
+    for (let n = 1; fs.existsSync(p) || this.reserved.has(p); n++) {
+      p = path.join(dir, `${stem} (${n})${ext}`)
+    }
+    this.reserved.add(p)
     return p
+  }
+
+  /** 下载结束（完成/失败/换名）后释放占位；已完成时磁盘文件存在，existsSync 已能防重 */
+  private releasePath(p: string): void {
+    this.reserved.delete(p)
   }
 
   /**
@@ -2275,6 +2301,7 @@ export class ArtifactManager {
             const want = sub === 'jpeg' ? '.jpeg' : '.' + sub.replace(/[^a-z0-9]/g, '')
             if (want.length > 1 && !name.toLowerCase().endsWith(want)) {
               const corrected = name.replace(/\.[a-z0-9]{2,5}$/i, '') + want
+              this.releasePath(state.savePath)
               state.filename = corrected
               state.savePath = this.uniquePath(corrected)
             }
@@ -2344,6 +2371,7 @@ export class ArtifactManager {
         console.log(
           `[download] done received=${state.received} total=${state.total} +${Date.now() - t0}ms`
         )
+        this.releasePath(state.savePath)
         return
       }
     } catch (err) {
@@ -2355,6 +2383,7 @@ export class ArtifactManager {
       } catch {
         // ignore
       }
+      this.releasePath(state.savePath)
       this.emitDownload(item.accountId, 'failed', state)
     }
   }

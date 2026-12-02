@@ -60,7 +60,11 @@ export interface Api {
   listArtifacts(): Promise<ArtifactItem[]>
   downloadArtifact(id: string): Promise<boolean>
   clearArtifacts(): void
-  attachFromUrl(accountId: string, url: string): Promise<{ ok: boolean; reason?: string }>
+  attachFromUrl(
+    accountId: string,
+    url: string,
+    target?: 'chat' | 'task'
+  ): Promise<{ ok: boolean; reason?: string }>
   cancelAttach(accountId: string): void
   setBounds(r: { x: number; y: number; width: number; height: number }): void
   revealDownload(savePath: string): void

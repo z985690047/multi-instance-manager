@@ -20,6 +20,11 @@ function fmtBytes(n: number): string {
   return `${v.toFixed(v >= 100 || i === 0 ? 0 : 1)} ${units[i]}`
 }
 
+/** 产物按生成时间倒序（最新在前），避免到达先后影响排序 */
+function sortArtifacts(list: ArtifactItem[]): ArtifactItem[] {
+  return [...list].sort((a, b) => b.time - a.time)
+}
+
 function Avatar({ name, color, size = 26 }: { name: string; color: string; size?: number }) {
   return (
     <span className="avatar" style={{ background: color, width: size, height: size, fontSize: size * 0.46 }}>
@@ -109,6 +114,7 @@ export default function App() {
   const [attaches, setAttaches] = useState<AttachEvent[]>([])
   const [syncOpen, setSyncOpen] = useState(false)
   const [syncUrl, setSyncUrl] = useState('')
+  const [syncTarget, setSyncTarget] = useState<'chat' | 'task'>('chat')
   const [artifacts, setArtifacts] = useState<ArtifactItem[]>([])
   const [panelOpen, setPanelOpen] = useState(true)
   const [artFilter, setArtFilter] = useState<string>('all')
@@ -154,7 +160,7 @@ export default function App() {
 
   useEffect(() => {
     api.listAccounts().then(setAccounts)
-    api.listArtifacts().then(setArtifacts)
+    api.listArtifacts().then((list) => setArtifacts(sortArtifacts(list)))
     api.getTabs().then((t) => {
       setTabs(t.tabs)
       setActiveId(t.activeId)
@@ -162,7 +168,9 @@ export default function App() {
     const offA = api.onAccounts((d) => setAccounts(d as Account[]))
     const offArt = api.onArtifactEvent((raw) => {
       const item = raw as ArtifactItem
-      setArtifacts((prev) => (prev.some((x) => x.id === item.id) ? prev : [item, ...prev]))
+      setArtifacts((prev) =>
+        prev.some((x) => x.id === item.id) ? prev : sortArtifacts([item, ...prev])
+      )
     })
     const offArtU = api.onArtifactUpdate((raw) => {
       const item = raw as ArtifactItem
@@ -287,8 +295,15 @@ export default function App() {
 
   const fmtTime = (t: number): string => {
     const d = new Date(t)
+    const now = new Date()
     const p = (n: number): string => String(n).padStart(2, '0')
-    return `${p(d.getHours())}:${p(d.getMinutes())}`
+    const hm = `${p(d.getHours())}:${p(d.getMinutes())}`
+    // 当天只显示时分；更早的产物补上「月日」
+    const sameDay =
+      d.getFullYear() === now.getFullYear() &&
+      d.getMonth() === now.getMonth() &&
+      d.getDate() === now.getDate()
+    return sameDay ? hm : `${p(d.getMonth() + 1)}-${p(d.getDate())} ${hm}`
   }
 
   const submitSync = async (): Promise<void> => {
@@ -297,7 +312,7 @@ export default function App() {
     const accountId = activeId
     setSyncOpen(false)
     setSyncUrl('')
-    await api.attachFromUrl(accountId, url)
+    await api.attachFromUrl(accountId, url, syncTarget)
   }
 
   const handleAdd = async (): Promise<void> => {
@@ -356,6 +371,24 @@ export default function App() {
               void submitSync()
             }}
           >
+            <div className="sync-target" role="group" aria-label="同步目标">
+              <button
+                type="button"
+                className={syncTarget === 'chat' ? 'on' : ''}
+                title="新开一个对话并同步文件"
+                onClick={() => setSyncTarget('chat')}
+              >
+                新对话
+              </button>
+              <button
+                type="button"
+                className={syncTarget === 'task' ? 'on' : ''}
+                title="同步到新工作任务"
+                onClick={() => setSyncTarget('task')}
+              >
+                新任务
+              </button>
+            </div>
             <input
               autoFocus
               placeholder="粘贴文件直链（http/https），回车同步"
@@ -387,7 +420,7 @@ export default function App() {
           <button
             className={`sync-btn ${syncJob ? 'active' : ''}`}
             disabled={!activeId || !!syncJob}
-            title={activeId ? '把公网文件链接同步到当前对话' : '请先打开账号'}
+            title={activeId ? '把公网文件链接同步到新对话或新工作任务' : '请先打开账号'}
             onClick={() => setSyncOpen(true)}
           >
             {syncJob ? (
