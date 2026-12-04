@@ -182,7 +182,7 @@ export default function App() {
       setTabs(t.tabs)
       setActiveId(t.activeId)
     })
-    const offP = api.onPresence((d) => setPresence(d as Record<string, Presence>))
+    const offP = api.onPresence((d) => setPresence((prev) => ({ ...prev, ...(d as Record<string, Presence>) })))
     const timers = new Set<ReturnType<typeof setTimeout>>()
     const offAt = api.onAttach((ev) => {
       setAttaches((prev) => {
@@ -526,7 +526,12 @@ export default function App() {
                     <>
                       <div className="acc-info">
                         <div className="acc-name">{a.name}</div>
-                        <div className={`acc-status ${p.className}`}>{p.label}</div>
+                        <div className={`acc-status ${p.className}`}>
+                          <span className="acc-status-text">
+                            {p.label}
+                            {a.nickname && presence[a.id] === 'logged' ? ` · ${a.nickname}` : ''}
+                          </span>
+                        </div>
                       </div>
                       <div className="acc-actions">
                         <button

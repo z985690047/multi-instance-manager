@@ -4,6 +4,8 @@ export interface Account {
   color: string
   createdAt: number
   lastActiveAt: number
+  /** 豆包侧登录昵称（passport 接口拉取，可能为空） */
+  nickname?: string
 }
 
 export type Presence = 'logged' | 'guest' | 'expired' | 'unknown'

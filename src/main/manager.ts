@@ -7,6 +7,10 @@ export type Presence = 'logged' | 'guest' | 'expired' | 'unknown'
 
 const DOUBAO_URL = 'https://www.doubao.com/chat/'
 const LOGIN_COOKIES = ['sessionid', 'sessionid_ss']
+/** 豆包 passport 用户信息接口（aid 为豆包 web 端标识，从首页 HTML 实测提取） */
+const USER_INFO_URL =
+  'https://www.doubao.com/passport/account/info/?aid=497858&account_client_type=web&device_platform=web'
+const NICK_RETRY_MS = 10 * 60 * 1000 // 昵称拉取失败后的重试间隔
 const MAX_ALIVE_VIEWS = 8 // LRU 保活上限，超出销毁最久未用的后台视图（登录态仍在 partition）
 
 interface PushFn {
@@ -28,6 +32,10 @@ export class ViewManager {
   private views = new Map<string, WebContentsView>()
   private lastUsed = new Map<string, number>()
   private bounds = { x: 0, y: 0, width: 0, height: 0 }
+  private nickFailedUntil = new Map<string, number>() // 昵称拉取失败的账号，到期前不重试
+  private nickFetching = new Set<string>() // 昵称拉取进行中的账号，防并发重复请求
+  private presenceKickTimer: NodeJS.Timeout | null = null
+  private runPresenceCheck: (() => Promise<void>) | null = null
 
   constructor(win: BrowserWindow, store: AccountStore, push: PushFn) {
     this.win = win
@@ -161,6 +169,7 @@ export class ViewManager {
     if (!this.tabs.includes(id)) this.tabs.push(id)
     this.activate(id)
     this.store.touch(id)
+    this.kickPresenceCheck() // 打开账号立即检测一次，不等轮询
   }
 
   activate(id: string): void {
@@ -264,16 +273,87 @@ export class ViewManager {
     }
   }
 
+  /** 用账号分区登录态调 passport 接口拉取豆包昵称；未登录 / 会话过期 / 字段缺失时返回 null */
+  async fetchNickname(ses: Session): Promise<string | null> {
+    try {
+      const res = await ses.fetch(USER_INFO_URL, {
+        headers: { referer: DOUBAO_URL, accept: 'application/json, text/plain, */*' },
+        cache: 'no-store',
+        signal: AbortSignal.timeout(8000)
+      })
+      if (!res.ok) return null
+      const body = (await res.json()) as { data?: Record<string, unknown> }
+      const data = body?.data
+      if (!data || typeof data !== 'object') return null
+      if (data.name === 'session_expired') return null
+      // passport 返回字段依登录方式而异，按候选顺序宽容取值
+      for (const key of ['nickname', 'screen_name', 'user_name', 'remark_name', 'name']) {
+        const v = data[key]
+        if (typeof v === 'string' && v.trim() && v !== 'session_expired') return v.trim()
+      }
+      return null
+    } catch {
+      return null
+    }
+  }
+
+  /** logged 且尚无昵称时拉取一次；force 用于登录态刚变化时无视缓存与退避强制刷新 */
+  private async refreshNickname(id: string, force = false): Promise<void> {
+    const acc = this.store.accounts.find((a) => a.id === id)
+    if (!acc) return
+    if (this.nickFetching.has(id)) return
+    if (!force && acc.nickname) return
+    if (!force && (this.nickFailedUntil.get(id) ?? 0) > Date.now()) return
+    this.nickFetching.add(id)
+    try {
+      const nickname = await this.fetchNickname(this.sessionFor(id))
+      if (nickname) {
+        this.store.setNickname(id, nickname)
+        this.push('state:accounts', this.store.accounts)
+      } else {
+        this.nickFailedUntil.set(id, Date.now() + NICK_RETRY_MS)
+      }
+    } finally {
+      this.nickFetching.delete(id)
+    }
+  }
+
+  /** 即时检测入口：cookie 变化 / 打开账号后触发，300ms 防抖合并连续触发 */
+  private kickPresenceCheck(): void {
+    if (this.presenceKickTimer) return
+    this.presenceKickTimer = setTimeout(() => {
+      this.presenceKickTimer = null
+      void this.runPresenceCheck?.()
+    }, 300)
+  }
+
+  /** 监听分区登录 Cookie 写入：登录成功（sessionid 落盘）立即刷新状态并强制拉昵称 */
+  private attachCookieWatcher(id: string): void {
+    const ses = this.sessionFor(id)
+    const flag = ses as Session & { __presenceWatch?: boolean }
+    if (flag.__presenceWatch) return
+    flag.__presenceWatch = true
+    ses.cookies.on('changed', (_e, cookie, _cause, removed) => {
+      if (removed || !LOGIN_COOKIES.includes(cookie.name)) return
+      this.kickPresenceCheck()
+      void this.refreshNickname(id, true)
+    })
+  }
+
   startPresencePolling(onResult: (p: Record<string, Presence>) => void): void {
     const run = async () => {
       const result: Record<string, Presence> = {}
       await Promise.all(
         this.store.accounts.map(async (a) => {
-          result[a.id] = await this.checkPresence(a.id)
+          this.attachCookieWatcher(a.id)
+          const p = await this.checkPresence(a.id)
+          result[a.id] = p
+          if (p === 'logged') void this.refreshNickname(a.id)
         })
       )
       onResult(result)
     }
+    this.runPresenceCheck = run
     void run()
     setInterval(run, 30_000)
   }

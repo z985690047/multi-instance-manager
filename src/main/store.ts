@@ -7,6 +7,8 @@ export interface Account {
   color: string
   createdAt: number
   lastActiveAt: number
+  /** 豆包侧登录昵称（passport 接口拉取，可能为空） */
+  nickname?: string
 }
 
 const PALETTE = [
@@ -56,6 +58,14 @@ export class AccountStore {
     const acc = this.accounts.find((a) => a.id === id)
     if (acc && name.trim()) {
       acc.name = name.trim()
+      this.save()
+    }
+  }
+
+  setNickname(id: string, nickname: string): void {
+    const acc = this.accounts.find((a) => a.id === id)
+    if (acc && nickname.trim() && acc.nickname !== nickname.trim()) {
+      acc.nickname = nickname.trim()
       this.save()
     }
   }

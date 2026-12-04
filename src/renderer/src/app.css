@@ -259,6 +259,7 @@ input {
 }
 
 .acc-item {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 9px;
@@ -308,6 +309,13 @@ input {
   color: var(--text-3);
 }
 
+.acc-status-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .acc-status::before {
   content: '';
   width: 6px;
@@ -328,9 +336,20 @@ input {
   color: var(--text-3);
 }
 
+/* 悬浮操作按钮：绝对定位悬浮在右侧，不挤压左侧文字 */
 .acc-actions {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
   display: none;
   gap: 2px;
+  padding: 2px 2px 2px 16px;
+  background: linear-gradient(to right, rgba(236, 238, 242, 0), var(--hover) 40%);
+}
+
+.acc-item.active .acc-actions {
+  background: linear-gradient(to right, rgba(255, 255, 255, 0), #fff 40%);
 }
 
 .acc-item:hover .acc-actions {
