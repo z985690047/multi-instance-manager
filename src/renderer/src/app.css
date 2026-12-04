@@ -885,6 +885,9 @@ input {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  /* 以面板宽度作为容器查询基准，驱动产物列表 1/2/3/4 列响应式 */
+  container-type: inline-size;
+  container-name: artpanel;
 }
 
 .art-filter {
@@ -922,9 +925,13 @@ input {
   min-height: 0;
   overflow-y: auto;
   padding: 10px;
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: 1fr; /* 默认 1 列，随面板宽度经容器查询升到 2/3/4 列 */
+  /* 关键：卡片 overflow:hidden 会让网格项最小高度归零，定高容器下 auto 行会被压缩铺满（无滚动条、卡片压扁）。
+     显式按内容尺寸定行高，保证内容溢出时正常出现滚动条 */
+  grid-auto-rows: min-content;
   gap: 10px;
+  align-content: start;
 }
 
 /* 预览 tab */
@@ -1035,7 +1042,7 @@ input {
 }
 
 .art-card {
-  flex: none;
+  min-width: 0;
   background: #fff;
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -1045,7 +1052,7 @@ input {
 .art-thumb {
   display: block;
   width: 100%;
-  height: 130px;
+  aspect-ratio: 3 / 4; /* 缩略图比竖版原比例矮一截，减少占位高度 */
   object-fit: cover;
   cursor: zoom-in;
   background: #f0f2f5;
@@ -1178,6 +1185,37 @@ input {
 .art-empty span {
   font-size: 11.5px;
   color: var(--text-3);
+}
+
+/* 面板宽度驱动的列数：330px 起两列，500px 起三列，670px 起四列 */
+@container artpanel (min-width: 330px) {
+  .art-list {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  /* 多列时卡片变窄，隐藏时间给名称和下载按钮留空间 */
+  .art-meta {
+    padding: 6px 8px;
+  }
+  .art-meta .time {
+    display: none;
+  }
+}
+
+@container artpanel (min-width: 500px) {
+  .art-list {
+    grid-template-columns: repeat(3, 1fr);
+  }
+}
+
+@container artpanel (min-width: 670px) {
+  .art-list {
+    grid-template-columns: repeat(4, 1fr);
+  }
+}
+
+/* 空状态占满整行，不参与列宽分配 */
+.art-list .art-empty {
+  grid-column: 1 / -1;
 }
 
 /* ---------- 图片预览 ---------- */

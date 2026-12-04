@@ -136,7 +136,7 @@ export default function App() {
     const move = (e: MouseEvent): void => {
       if (!dragRef.current) return
       const w = dragRef.current.startW - (e.clientX - dragRef.current.startX)
-      setPanelW(Math.min(560, Math.max(200, w)))
+      setPanelW(Math.min(720, Math.max(200, w)))
     }
     const up = (): void => {
       dragRef.current = null
