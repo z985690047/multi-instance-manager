@@ -38,7 +38,17 @@ function Avatar({ name, color, size = 26 }: { name: string; color: string; size?
  * preload=metadata 只加载头部，seek 到极小时刻触发解码一帧，不会下载完整文件；
  * 失败（编解码不支持、跨域受限等）退回文件名占位。
  */
-function VideoThumb({ src, name, onOpen }: { src: string; name: string; onOpen: () => void }) {
+function VideoThumb({
+  src,
+  name,
+  time,
+  onOpen
+}: {
+  src: string
+  name: string
+  time: string
+  onOpen: () => void
+}) {
   const [failed, setFailed] = useState(false)
   const [ready, setReady] = useState(false)
   const settled = useRef(false)
@@ -93,6 +103,7 @@ function VideoThumb({ src, name, onOpen }: { src: string; name: string; onOpen: 
         />
       )}
       <span className="play">▶</span>
+      <span className="art-time">{time}</span>
     </div>
   )
 }
@@ -740,26 +751,33 @@ export default function App() {
                   <div className="art-card" key={a.id}>
                     {a.kind === 'image' ? (
                       a.thumb ? (
-                        <img className="art-thumb" src={a.thumb} onClick={() => openPreview(a)} alt={a.filename} />
+                        <div className="art-thumb" onClick={() => openPreview(a)}>
+                          <img src={a.thumb} alt={a.filename} />
+                          <span className="art-time">{fmtTime(a.time)}</span>
+                        </div>
                       ) : (
-                        <div className="art-thumb placeholder">图片加载中…</div>
+                        <div className="art-thumb placeholder">
+                          图片加载中…
+                          <span className="art-time">{fmtTime(a.time)}</span>
+                        </div>
                       )
                     ) : a.thumb ? (
                       <div className="art-thumb video" onClick={() => openPreview(a)}>
                         <img src={a.thumb} alt={a.filename} />
                         <span className="play">▶</span>
+                        <span className="art-time">{fmtTime(a.time)}</span>
                       </div>
                     ) : (
                       <VideoThumb
                         src={`artifactstream://v/${a.id}?thumb=1`}
                         name={a.filename}
+                        time={fmtTime(a.time)}
                         onOpen={() => openPreview(a)}
                       />
                     )}
                     <div className="art-meta" title={a.prompt ?? a.filename}>
                       <span className="dot" style={{ background: acc?.color ?? '#ccc' }} title={acc?.name} />
                       <span className="aname">{acc?.name ?? '未知账号'}</span>
-                      <span className="time">{fmtTime(a.time)}</span>
                       <button className="dl" onClick={() => void api.downloadArtifact(a.id)}>
                         下载
                       </button>
