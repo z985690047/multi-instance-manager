@@ -158,6 +158,18 @@ export default function App() {
   }
   const pvIdx = artifacts.findIndex((x) => x.id === pvItem?.id)
 
+  // 预览视频进入原生全屏时，临时移除豆包 WebContentsView（原生视图永远盖住 DOM 全屏层），退出全屏时再挂回
+  useEffect(() => {
+    const onFsChange = (): void => {
+      void api.setOverlay(!!document.fullscreenElement)
+    }
+    document.addEventListener('fullscreenchange', onFsChange)
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange)
+      if (document.fullscreenElement) void api.setOverlay(false) // 卸载兜底，避免视图丢失
+    }
+  }, [])
+
   useEffect(() => {
     api.listAccounts().then(setAccounts)
     api.listArtifacts().then((list) => setArtifacts(sortArtifacts(list)))
