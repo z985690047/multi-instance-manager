@@ -331,7 +331,8 @@ export default function App() {
   }
 
   const handleDelete = async (a: Account): Promise<void> => {
-    if (window.confirm(`确定删除账号「${a.name}」？\n该账号的登录数据将一并清除，且不可恢复。`)) {
+    const ok = await api.confirm(`确定删除账号「${a.name}」？\n该账号的登录数据将一并清除，且不可恢复。`)
+    if (ok) {
       await api.deleteAccount(a.id)
     }
   }
@@ -627,7 +628,14 @@ export default function App() {
                     </option>
                   ))}
                 </select>
-                <button className="art-clear" onClick={() => api.clearArtifacts()}>
+                <button
+                  className="art-clear"
+                  onClick={() => {
+                    void api.confirm('确定清空全部产物记录？已下载的本地文件不受影响').then((ok) => {
+                      if (ok) api.clearArtifacts()
+                    })
+                  }}
+                >
                   清空
                 </button>
               </div>

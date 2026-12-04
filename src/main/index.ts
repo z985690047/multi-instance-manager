@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, Menu, protocol, session, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, shell } from 'electron'
 import { appendFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { AccountStore, type Account } from './store'
@@ -21,6 +21,10 @@ declare global {
 
 // 用户可见名称统一为中文；必须在 app ready 前设置，否则菜单栏/关于面板仍会用旧名
 app.setName('豆包多开管理器')
+// Chromium 内置 UI（拼写检查词典、表单校验提示等）统一切为中文；--lang 必须在
+// app ready 前追加，晚了不会生效。注意 macOS 上菜单与 confirm/alert 的按钮文字
+// 是硬编码英文，不受此开关影响（菜单已自建中文，确认框改走主进程对话框）
+app.commandLine.appendSwitch('lang', 'zh-CN')
 // 关键：productName 改动会让默认 userData 变成 ~/Library/Application Support/豆包多开管理器。
 // 显式固定回旧目录，保证 accounts.json、persist 登录态分区与日志全部沿用
 app.setPath('userData', join(app.getPath('appData'), 'doubao-multi-manager'))
@@ -123,6 +127,21 @@ function registerIpc(): void {
   ipcMain.handle('artifacts:list', () => artifacts.list())
   ipcMain.handle('artifacts:download', (_e, id: string) => artifacts.download(id))
   ipcMain.on('artifacts:clear', () => artifacts.clear())
+  // 渲染层确认框：window.confirm 在 Electron 里按钮文字是硬编码英文（不受 --lang 影响），
+  // 改用主进程原生对话框，按钮文字显式中文
+  ipcMain.handle('app:confirm', async (_e, message: string) => {
+    const target = BrowserWindow.fromWebContents(_e.sender) ?? win
+    if (!target) return false
+    const { response } = await dialog.showMessageBox(target, {
+      type: 'none',
+      message,
+      buttons: ['取消', '确定'],
+      defaultId: 1,
+      cancelId: 0,
+      noLink: true
+    })
+    return response === 1
+  })
   ipcMain.handle(
     'attach:from-url',
     (_e, p: { accountId: string; url: string; target?: 'chat' | 'task' }) =>
@@ -160,8 +179,70 @@ if (!gotLock) {
       const devIcon = join(__dirname, '../../build/icon.png')
       if (existsSync(devIcon)) app.dock.setIcon(devIcon)
     }
-    // Windows/Linux 打包后去掉默认英文菜单栏，避免与自定义标题栏重复
-    if (!IS_MAC && app.isPackaged) Menu.setApplicationMenu(null)
+    // Electron 默认菜单的 role 文本是硬编码英文（运行时实测：locale 为 zh-CN 仍显示
+    // About Electron/Undo/Reload），--lang 与系统语言都影响不了它，只能自建菜单显式覆盖
+    // 中文 label，role 的行为与快捷键保留。Windows/Linux 打包后仍去掉菜单栏。
+    if (IS_MAC || !app.isPackaged) {
+      Menu.setApplicationMenu(
+        Menu.buildFromTemplate([
+          {
+            label: app.name,
+            submenu: [
+              { role: 'about', label: `关于 ${app.name}` },
+              { type: 'separator' },
+              { role: 'services', label: '服务' },
+              { type: 'separator' },
+              { role: 'hide', label: `隐藏 ${app.name}` },
+              { role: 'hideOthers', label: '隐藏其他' },
+              { role: 'unhide', label: '全部显示' },
+              { type: 'separator' },
+              { role: 'quit', label: `退出 ${app.name}` }
+            ]
+          },
+          {
+            label: '文件',
+            submenu: [{ role: 'close', label: '关闭窗口' }]
+          },
+          {
+            label: '编辑',
+            submenu: [
+              { role: 'undo', label: '撤销' },
+              { role: 'redo', label: '重做' },
+              { type: 'separator' },
+              { role: 'cut', label: '剪切' },
+              { role: 'copy', label: '拷贝' },
+              { role: 'paste', label: '粘贴' },
+              { role: 'selectAll', label: '全选' }
+            ]
+          },
+          {
+            label: '视图',
+            submenu: [
+              { role: 'reload', label: '刷新' },
+              { role: 'forceReload', label: '强制刷新' },
+              { role: 'toggleDevTools', label: '切换开发者工具' },
+              { type: 'separator' },
+              { role: 'resetZoom', label: '实际大小' },
+              { role: 'zoomIn', label: '放大' },
+              { role: 'zoomOut', label: '缩小' },
+              { type: 'separator' },
+              { role: 'togglefullscreen', label: '进入全屏' }
+            ]
+          },
+          {
+            label: '窗口',
+            submenu: [
+              { role: 'minimize', label: '最小化' },
+              { role: 'zoom', label: '缩放' },
+              { type: 'separator' },
+              { role: 'front', label: '前置全部窗口' }
+            ]
+          }
+        ])
+      )
+    } else {
+      Menu.setApplicationMenu(null)
+    }
     store = new AccountStore(app.getPath('userData'))
     streamLog = join(app.getPath('userData'), 'stream-debug.log')
     win = createWindow()

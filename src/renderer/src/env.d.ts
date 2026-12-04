@@ -62,6 +62,7 @@ export interface Api {
   listArtifacts(): Promise<ArtifactItem[]>
   downloadArtifact(id: string): Promise<boolean>
   clearArtifacts(): void
+  confirm(message: string): Promise<boolean>
   attachFromUrl(
     accountId: string,
     url: string,

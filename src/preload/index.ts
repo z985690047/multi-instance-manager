@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld('api', {
   listArtifacts: () => ipcRenderer.invoke('artifacts:list'),
   downloadArtifact: (id: string) => ipcRenderer.invoke('artifacts:download', id),
   clearArtifacts: () => ipcRenderer.send('artifacts:clear'),
+  confirm: (message: string) => ipcRenderer.invoke('app:confirm', message),
   attachFromUrl: (accountId: string, url: string, target?: 'chat' | 'task') =>
     ipcRenderer.invoke('attach:from-url', { accountId, url, target }),
   cancelAttach: (accountId: string) => ipcRenderer.send('attach:cancel', accountId),
