@@ -43,7 +43,7 @@ const MAX_ZIP_BYTES = 200 * 1024 * 1024
 const MAX_TEXT_CHARS = 200_000
 /** 文本注入前固定追加的提示语（后接换行） */
 const TEXT_PROMPT_PREFIX =
-  '根据我传的图片生成视频，不要问任何问题，不要确认任何参数，不要追问，不要犹豫，直接按本提示词和参考图生成视频。所有参数已明确，不需要用户再回复。现在就开始生成，不要等确认。'
+  '请直接根据我上传的图片生成视频，使用 Seedance 2.0 mini 模型，输出 720P。所有参数均已明确，不要提问、不要确认、不要追问，也不要等待回复，立即开始生成。'
 
 /* ---------------- 通用小工具 ---------------- */
 
@@ -1562,7 +1562,8 @@ export class AttachmentManager {
       text.length > MAX_TEXT_CHARS
         ? `${text.slice(0, MAX_TEXT_CHARS)}\n…（内容过长已截断）`
         : text
-    const content = `${TEXT_PROMPT_PREFIX}把该新对话命名为“${convoName}”。\n\n${body}`
+    const prompt = `${TEXT_PROMPT_PREFIX}请将该新对话命名为“${convoName}”。`
+    const content = `${body}\n\n${prompt}`
     const expr = `(${PASTE_TEXT_INTO_EDITOR})(${JSON.stringify(content)})`
     const result = (await wc.executeJavaScript(expr, true)) as
       | { status?: string; via?: string; error?: string }
