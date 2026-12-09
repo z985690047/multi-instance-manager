@@ -881,6 +881,7 @@ input {
 /* 第二行：账号过滤 + 清空 */
 .art-sub {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 8px 12px;
@@ -890,7 +891,7 @@ input {
 
 .art-sub .art-filter {
   flex: 1;
-  min-width: 0;
+  min-width: 90px;
 }
 
 .art-sub .art-clear {

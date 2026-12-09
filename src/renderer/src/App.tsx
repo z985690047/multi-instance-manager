@@ -130,6 +130,7 @@ export default function App() {
   const [artifacts, setArtifacts] = useState<ArtifactItem[]>([])
   const [panelOpen, setPanelOpen] = useState(true)
   const [artFilter, setArtFilter] = useState<string>('all')
+  const [artKindFilter, setArtKindFilter] = useState<'all' | 'image' | 'video'>('all')
   const [panelTab, setPanelTab] = useState<'preview' | 'artifacts'>('artifacts')
   const [pvItem, setPvItem] = useState<ArtifactItem | null>(null)
   const [pvZoom, setPvZoom] = useState(75)
@@ -286,8 +287,13 @@ export default function App() {
   const loggedCount = accounts.filter((a) => presence[a.id] === 'logged').length
   const accMap = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts])
   const artList = useMemo(
-    () => (artFilter === 'all' ? artifacts : artifacts.filter((a) => a.accountId === artFilter)),
-    [artifacts, artFilter]
+    () =>
+      artifacts.filter(
+        (a) =>
+          (artFilter === 'all' || a.accountId === artFilter) &&
+          (artKindFilter === 'all' || a.kind === artKindFilter)
+      ),
+    [artifacts, artFilter, artKindFilter]
   )
 
   // 调试用：产物面板每次变化都在 DevTools 控制台打印一次完整数据，便于核对字段
@@ -662,6 +668,15 @@ export default function App() {
                       {a.name}
                     </option>
                   ))}
+                </select>
+                <select
+                  className="art-filter art-kind"
+                  value={artKindFilter}
+                  onChange={(e) => setArtKindFilter(e.target.value as 'all' | 'image' | 'video')}
+                >
+                  <option value="all">全部类型</option>
+                  <option value="image">图片</option>
+                  <option value="video">视频</option>
                 </select>
                 <button
                   className="art-clear"
