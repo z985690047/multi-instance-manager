@@ -484,6 +484,26 @@ input {
   border-left-color: var(--danger);
 }
 
+.toast.art-new {
+  cursor: pointer;
+  border-left-color: var(--ok);
+}
+
+.toast.art-new:hover {
+  border-color: var(--accent);
+  border-left-color: var(--ok);
+}
+
+.toast-icon.img {
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
+.toast-icon.vid {
+  background: #e6f8f0;
+  color: var(--ok);
+}
+
 .toast-row {
   display: flex;
   align-items: center;

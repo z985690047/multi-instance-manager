@@ -1,9 +1,9 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, protocol, session, shell } from 'electron'
 import { appendFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { AccountStore, type Account } from './store'
 import { ViewManager, type Presence } from './manager'
-import { createTray, setTrayOpenHandler } from './tray'
+import { createTray, setTrayAlert, setTrayOpenHandler } from './tray'
 import { ArtifactManager } from './artifacts'
 import { AttachmentManager } from './attach'
 import { IS_MAC } from './platform'
@@ -21,6 +21,11 @@ declare global {
 
 // 用户可见名称统一为中文；必须在 app ready 前设置，否则菜单栏/关于面板仍会用旧名
 app.setName('豆包多开管理器')
+// Windows 的系统 Toast 通知要求进程有 AppUserModelID，且要与 NSIS 安装器在开始菜单
+// 注册的 appId 一致，通知才能正确归属到「豆包多开管理器」（dev 模式下否则归属 Electron）
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.doubao.multi-manager')
+}
 // Chromium 内置 UI（拼写检查词典、表单校验提示等）统一切为中文；--lang 必须在
 // app ready 前追加，晚了不会生效。注意 macOS 上菜单与 confirm/alert 的按钮文字
 // 是硬编码英文，不受此开关影响（菜单已自建中文，确认框改走主进程对话框）
@@ -78,6 +83,13 @@ function createWindow(): BrowserWindow {
 
   w.once('ready-to-show', () => w.show())
 
+  // 窗口聚焦后停止新产物提醒的闪烁（Windows 任务栏/托盘、macOS Dock 角标与弹跳）
+  w.on('focus', () => {
+    setTrayAlert(false)
+    w.flashFrame(false)
+    clearDockAttention()
+  })
+
   // 关闭 = 隐藏到托盘
   w.on('close', (e) => {
     if (!app.isQuitting) {
@@ -99,6 +111,25 @@ function createWindow(): BrowserWindow {
 
 function push(channel: string, payload: unknown): void {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload)
+}
+
+// macOS Dock 提醒：未读新产物角标计数 + 图标弹跳；窗口聚焦即清除
+let dockBounceId = -1
+let dockBadgeCount = 0
+
+function getDock(): Electron.Dock | undefined {
+  return process.platform === 'darwin' ? app.dock : undefined
+}
+
+function clearDockAttention(): void {
+  const dock = getDock()
+  if (!dock) return
+  dockBadgeCount = 0
+  dock.setBadge('')
+  if (dockBounceId >= 0) {
+    dock.cancelBounce(dockBounceId)
+    dockBounceId = -1
+  }
 }
 
 function registerIpc(): void {
@@ -247,7 +278,36 @@ if (!gotLock) {
     streamLog = join(app.getPath('userData'), 'stream-debug.log')
     win = createWindow()
     manager = new ViewManager(win, store, push)
-    artifacts = new ArtifactManager(push, app.getPath('userData'))
+    artifacts = new ArtifactManager(push, app.getPath('userData'), (item) => {
+      // 系统通知只补「窗口不在前台」的场景；前台时渲染层 toast 已经提醒过了
+      if (win && !win.isDestroyed() && win.isFocused()) return
+      const acc = store.accounts.find((a) => a.id === item.accountId)
+      const n = new Notification({
+        title: item.kind === 'video' ? '新视频已生成' : '新图片已生成',
+        body: `${acc?.name ?? '豆包账号'} · ${item.filename}`,
+        silent: false
+      })
+      n.on('click', () => {
+        if (win && !win.isDestroyed()) {
+          if (win.isMinimized()) win.restore()
+          win.show()
+          win.focus()
+        }
+      })
+      n.show()
+      // Windows 追加：任务栏按钮闪烁 + 托盘图标闪烁，窗口聚焦后自动停止
+      if (process.platform === 'win32' && win && !win.isDestroyed()) {
+        win.flashFrame(true)
+        setTrayAlert(true)
+      }
+      // macOS 追加：Dock 角标累计未读数 + 图标弹跳，窗口聚焦后清除
+      const dock = getDock()
+      if (dock) {
+        dockBadgeCount += 1
+        dock.setBadge(String(dockBadgeCount))
+        if (dockBounceId < 0) dockBounceId = dock.bounce()
+      }
+    })
     manager.onViewSession = (ses, id) => artifacts.attach(ses, id)
     manager.onViewCreated = (wc, id) => artifacts.attachView(wc, id)
     attachment = new AttachmentManager(

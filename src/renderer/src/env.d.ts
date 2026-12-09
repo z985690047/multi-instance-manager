@@ -77,6 +77,8 @@ export interface Api {
   onPresence(cb: (data: Record<string, Presence>) => void): () => void
   onDownload(cb: (data: DownloadEvent) => void): () => void
   onArtifactEvent(cb: (data: ArtifactItem) => void): () => void
+  /** 刚生成的新产物（历史回放出的产物不触发）：应用内 toast 提醒用 */
+  onArtifactNew(cb: (data: ArtifactItem) => void): () => void
   onArtifactUpdate(cb: (data: ArtifactItem) => void): () => void
   onArtifactCleared(cb: () => void): () => void
   onAttach(cb: (data: AttachEvent) => void): () => void

@@ -122,6 +122,7 @@ export default function App() {
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editName, setEditName] = useState('')
   const [downloads, setDownloads] = useState<DownloadEvent[]>([])
+  const [artToasts, setArtToasts] = useState<ArtifactItem[]>([])
   const [attaches, setAttaches] = useState<AttachEvent[]>([])
   const [syncOpen, setSyncOpen] = useState(false)
   const [syncUrl, setSyncUrl] = useState('')
@@ -199,6 +200,16 @@ export default function App() {
       const item = raw as ArtifactItem
       setArtifacts((prev) => prev.map((x) => (x.id === item.id ? item : x)))
     })
+    // 刚生成的新产物 → toast 提醒（历史回放的产物走 artifact:event，不触发这个通道）
+    const offArtN = api.onArtifactNew((raw) => {
+      const item = raw as ArtifactItem
+      setArtToasts((prev) => (prev.some((x) => x.id === item.id) ? prev : [...prev, item]))
+      const t = setTimeout(() => {
+        setArtToasts((prev) => prev.filter((x) => x.id !== item.id))
+        timers.delete(t)
+      }, 6000)
+      timers.add(t)
+    })
     const offArtC = api.onArtifactCleared(() => setArtifacts([]))
     const offT = api.onTabs((d) => {
       const t = d as TabInfo
@@ -256,6 +267,7 @@ export default function App() {
       offD()
       offArt()
       offArtU()
+      offArtN()
       offArtC()
       offAt()
       timers.forEach(clearTimeout)
@@ -799,8 +811,27 @@ export default function App() {
         )}
       </div>
 
-      {/* 右下角：下载提示 */}
+      {/* 右下角：新产物提醒 + 下载提示 */}
       <div className="toast-area">
+        {artToasts.map((item) => (
+          <div
+            key={item.id}
+            className="toast art-new"
+            title="点击查看产物"
+            onClick={() => {
+              setPanelOpen(true)
+              openPreview(item)
+            }}
+          >
+            <div className="toast-row">
+              <span className={`toast-icon ${item.kind === 'video' ? 'vid' : 'img'}`}>
+                {item.kind === 'video' ? '▶' : '✦'}
+              </span>
+              <span className="toast-name">{item.filename}</span>
+              <span className="toast-meta">{item.kind === 'video' ? '新视频已生成' : '新图片已生成'}</span>
+            </div>
+          </div>
+        ))}
         {attaches.map((a) => {
           const pct = a.total && a.total > 0 ? Math.round(((a.received ?? 0) / a.total) * 100) : 0
           return (

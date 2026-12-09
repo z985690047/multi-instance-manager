@@ -31,6 +31,8 @@ function briefItem(item: ArtifactItem): Record<string, unknown> {
 const MAX_ITEMS = 200
 const MAX_THUMB_BYTES = 8 * 1024 * 1024
 const MIN_IMAGE_BYTES = 20 * 1024 // 小于 20K 的图基本是 UI 素材
+/** 产物生成时间距今小于该窗口 → 视为「刚生成的新产物」走提醒；打开/切换对话回放出的历史产物不提醒 */
+const NEW_ARTIFACT_WINDOW_MS = 2 * 60 * 1000
 
 const IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.avif']
 const VIDEO_EXTS = ['.mp4', '.mov', '.webm', '.m4v', '.mkv']
@@ -510,6 +512,8 @@ export class ArtifactManager {
   private unwatermarkedByObject = new Map<string, { url: string; at: number; accountId: string }>()
   private callTemplates: CapturedCall[] = []
   private push: PushFn
+  /** 刚生成的新产物回调（主进程发系统通知用）；历史回放的产物不会触发 */
+  private notifyNew?: (item: ArtifactItem) => void
   private logFile: string
   private queue: (() => Promise<void>)[] = []
   private inflight = 0
@@ -526,8 +530,9 @@ export class ArtifactManager {
   private cleaning = false
   private cleanupQueued = false
 
-  constructor(push: PushFn, userDataDir: string) {
+  constructor(push: PushFn, userDataDir: string, notifyNew?: (item: ArtifactItem) => void) {
     this.push = push
+    this.notifyNew = notifyNew
     this.logFile = path.join(userDataDir, 'artifacts-debug.log')
     this.cacheDir = path.join(userDataDir, 'media-cache')
     this.cacheIndexFile = path.join(this.cacheDir, 'index.json')
@@ -1776,6 +1781,12 @@ export class ArtifactManager {
     }
     console.log('[artifacts] 新增', briefItem(item))
     this.push('artifact:event', item)
+    // 生成时间在近窗口内 → 刚生成的新产物：走提醒通道（应用内 toast + 系统通知）。
+    // 打开/切换对话时接口回放出的历史产物 time 很老，不会进入这里
+    if (Date.now() - item.time <= NEW_ARTIFACT_WINDOW_MS) {
+      this.push('artifact:new', item)
+      this.notifyNew?.(item)
+    }
     // 图片拉本体当缩略图；视频拉封面（thumbSrc）
     if (item.kind === 'image' || item.thumbSrc) this.requestThumb(item)
   }

@@ -34,6 +34,7 @@ contextBridge.exposeInMainWorld('api', {
   onPresence: (cb: (data: unknown) => void): Unsubscribe => subscribe('state:presence', cb),
   onDownload: (cb: (data: unknown) => void): Unsubscribe => subscribe('download:event', cb),
   onArtifactEvent: (cb: (data: unknown) => void): Unsubscribe => subscribe('artifact:event', cb),
+  onArtifactNew: (cb: (data: unknown) => void): Unsubscribe => subscribe('artifact:new', cb),
   onArtifactUpdate: (cb: (data: unknown) => void): Unsubscribe => subscribe('artifact:update', cb),
   onArtifactCleared: (cb: () => void): Unsubscribe => subscribe('artifact:cleared', () => cb()),
   onAttach: (cb: (data: unknown) => void): Unsubscribe => subscribe('attach:event', cb)

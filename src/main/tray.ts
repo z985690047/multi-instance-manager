@@ -12,6 +12,28 @@ interface RecentFn {
 let tray: Tray | null = null
 let openAccount: ((id: string) => void) | null = null
 let recentFn: RecentFn | null = null
+let baseIcon: Electron.NativeImage | null = null
+let alertTimer: ReturnType<typeof setInterval> | null = null
+let alertPhase = false
+
+/** Windows 新产物提醒：托盘图标以正常图↔空图交替实现闪烁，窗口聚焦后调 setTrayAlert(false) 停止 */
+export function setTrayAlert(active: boolean): void {
+  if (IS_MAC) return // macOS 用系统通知即可，不闪菜单栏图标
+  if (active) {
+    if (alertTimer) return
+    alertTimer = setInterval(() => {
+      if (!tray || tray.isDestroyed() || !baseIcon) return
+      tray.setImage(alertPhase ? baseIcon : nativeImage.createEmpty())
+      alertPhase = !alertPhase
+    }, 600)
+  } else {
+    if (alertTimer) {
+      clearInterval(alertTimer)
+      alertTimer = null
+    }
+    if (tray && !tray.isDestroyed() && baseIcon) tray.setImage(baseIcon)
+  }
+}
 
 /** macOS 用 16x16 模板图（跟随菜单栏明暗）；Windows/Linux 用彩色 32x32，避免深色任务栏上看不见 */
 function makeTrayIcon(): Electron.NativeImage {
@@ -75,7 +97,8 @@ function makeTrayIcon(): Electron.NativeImage {
 
 export function createTray(toggle: ToggleFn, recent: RecentFn): void {
   recentFn = recent
-  tray = new Tray(makeTrayIcon())
+  baseIcon = makeTrayIcon()
+  tray = new Tray(baseIcon)
   tray.setToolTip('豆包多开管理器')
 
   const rebuild = (): void => {
