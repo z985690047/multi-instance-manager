@@ -42,8 +42,9 @@ const MAX_ZIP_BYTES = 200 * 1024 * 1024
 /** .txt 按文本注入时的字符上限，超出直接截断 */
 const MAX_TEXT_CHARS = 200_000
 /** 文本注入前固定追加的提示语（后接换行） */
-const TEXT_PROMPT_PREFIX =
-  '请直接根据我上传的图片生成视频，使用 Seedance 2.0 mini 模型，输出 720P。所有参数均已明确，不要提问、不要确认、不要追问，也不要等待回复，立即开始生成。'
+/** 固定提示词后半段（与「图片/文件」措辞无关的部分；开头一句按模式拼接） */
+const TEXT_PROMPT_TAIL =
+  '使用 Seedance 2.0 mini 模型，输出 720P。所有参数均已明确，不要提问、不要确认、不要追问，也不要等待回复，立即开始生成。'
 
 /* ---------------- 通用小工具 ---------------- */
 
@@ -1304,15 +1305,18 @@ export class AttachmentManager {
           }
         }
         if (!texts.length && !attachFiles.length) throw new Error('压缩包内没有可注入的文件')
-        if (texts.length) await this.injectText(wc, texts.join('\n\n'), convoName, jobId, accountId)
+        if (texts.length)
+          await this.injectText(wc, texts.join('\n\n'), convoName, 'chat', jobId, accountId)
         if (attachFiles.length) await this.inject(wc, attachFiles, jobId, accountId)
         for (const f of attachFiles) this.scheduleCleanup(f.path, wc, KEEP_MS)
         this.scheduleCleanup(downloaded.path, wc, KEEP_MS)
       } else if (chat && isTextName(downloaded.filename)) {
         const text = await readTextContent(downloaded.path)
-        await this.injectText(wc, text, convoName, jobId, accountId)
+        await this.injectText(wc, text, convoName, 'chat', jobId, accountId)
         await fsp.unlink(downloaded.path).catch(() => {})
       } else {
+        // 工作任务模式：附件注入前先写入固定提示词（与对话模式同一命名句）
+        if (target === 'task') await this.injectText(wc, '', convoName, 'task', jobId, accountId)
         await this.inject(wc, [downloaded], jobId, accountId)
         // 注入成功也不能立刻删除：Chromium 在真正上传读取时才打开文件
         this.scheduleCleanup(downloaded.path, wc, KEEP_MS)
@@ -1550,20 +1554,22 @@ export class AttachmentManager {
     return out
   }
 
-  /** 把纯文本写入当前输入框（不生成附件） */
+  /** 把纯文本写入当前输入框（不生成附件）；kind 决定开头一句用「图片」还是「文件」 */
   private async injectText(
     wc: WebContents,
-    text: string,
+    body: string,
     convoName: string,
+    kind: 'chat' | 'task',
     jobId: string,
     accountId: string
   ): Promise<void> {
-    const body =
-      text.length > MAX_TEXT_CHARS
-        ? `${text.slice(0, MAX_TEXT_CHARS)}\n…（内容过长已截断）`
-        : text
-    const prompt = `${TEXT_PROMPT_PREFIX}请将该新对话命名为“${convoName}”。`
-    const content = `${body}\n\n${prompt}`
+    const truncated =
+      body.length > MAX_TEXT_CHARS
+        ? `${body.slice(0, MAX_TEXT_CHARS)}\n…（内容过长已截断）`
+        : body
+    const source = kind === 'chat' ? '图片' : '文件'
+    const prompt = `请直接根据我上传的${source}生成视频，${TEXT_PROMPT_TAIL}请将该新对话命名为“${convoName}”。`
+    const content = truncated ? `${truncated}\n\n${prompt}` : prompt
     const expr = `(${PASTE_TEXT_INTO_EDITOR})(${JSON.stringify(content)})`
     const result = (await wc.executeJavaScript(expr, true)) as
       | { status?: string; via?: string; error?: string }
