@@ -218,6 +218,8 @@ export default function App() {
       setActiveId(t.activeId)
     })
     const offP = api.onPresence((d) => setPresence((prev) => ({ ...prev, ...(d as Record<string, Presence>) })))
+    // 挂载后主动拉一次：弥补主进程启动早期推送早于订阅导致的丢失
+    api.getPresence().then((p) => setPresence((prev) => ({ ...prev, ...p })))
     const timers = new Set<ReturnType<typeof setTimeout>>()
     const offAt = api.onAttach((ev) => {
       setAttaches((prev) => {

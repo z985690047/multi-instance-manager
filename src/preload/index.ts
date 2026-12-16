@@ -11,6 +11,7 @@ function subscribe(channel: string, cb: (data: unknown) => void): Unsubscribe {
 contextBridge.exposeInMainWorld('api', {
   platform: process.platform,
   listAccounts: () => ipcRenderer.invoke('accounts:list'),
+  getPresence: () => ipcRenderer.invoke('presence:get'),
   addAccount: (name: string) => ipcRenderer.invoke('accounts:add', name),
   renameAccount: (id: string, name: string) => ipcRenderer.invoke('accounts:rename', { id, name }),
   deleteAccount: (id: string) => ipcRenderer.invoke('accounts:delete', id),

@@ -36,6 +36,7 @@ export class ViewManager {
   private nickFetching = new Set<string>() // 昵称拉取进行中的账号，防并发重复请求
   private presenceKickTimer: NodeJS.Timeout | null = null
   private runPresenceCheck: (() => Promise<void>) | null = null
+  private lastPresence: Record<string, Presence> = {} // 最近一轮检测结果，渲染进程挂载后主动拉取用
 
   constructor(win: BrowserWindow, store: AccountStore, push: PushFn) {
     this.win = win
@@ -260,15 +261,19 @@ export class ViewManager {
   }
 
   async checkPresence(id: string): Promise<Presence> {
+    const t0 = Date.now()
     try {
       const ses = this.sessionFor(id)
+      const tPart = Date.now() - t0
       const cookies = await ses.cookies.get({ domain: 'doubao.com' })
+      const tCookie = Date.now() - t0
       const now = Date.now() / 1000
       const hit = cookies.find((c) => LOGIN_COOKIES.includes(c.name))
-      if (!hit) return 'guest'
-      if (hit.expirationDate && hit.expirationDate < now) return 'expired'
-      return 'logged'
-    } catch {
+      const p: Presence = !hit ? 'guest' : hit.expirationDate && hit.expirationDate < now ? 'expired' : 'logged'
+      console.log(`[presence] ${id}: total=${Date.now() - t0}ms (partition=${tPart}ms cookies=${tCookie - tPart}ms) -> ${p}`)
+      return p
+    } catch (e) {
+      console.log(`[presence] ${id}: ERR after ${Date.now() - t0}ms: ${(e as Error).message}`)
       return 'unknown'
     }
   }
@@ -340,18 +345,26 @@ export class ViewManager {
     })
   }
 
+  /** 渲染进程挂载后主动拉取，弥补启动早期推送早于订阅导致的丢失 */
+  currentPresence(): Record<string, Presence> {
+    return this.lastPresence
+  }
+
   startPresencePolling(onResult: (p: Record<string, Presence>) => void): void {
     const run = async () => {
-      const result: Record<string, Presence> = {}
+      const t0 = Date.now()
+      // 最近使用的账号优先检测，先发起先完成先显示
+      const sorted = [...this.store.accounts].sort((a, b) => b.lastActiveAt - a.lastActiveAt)
       await Promise.all(
-        this.store.accounts.map(async (a) => {
+        sorted.map(async (a) => {
           this.attachCookieWatcher(a.id)
           const p = await this.checkPresence(a.id)
-          result[a.id] = p
+          this.lastPresence[a.id] = p
+          onResult({ [a.id]: p }) // 单账号完成即推送，不等最慢的账号（渲染层增量合并）
           if (p === 'logged') void this.refreshNickname(a.id)
         })
       )
-      onResult(result)
+      console.log(`[presence] round(${sorted.length} accounts) done in ${Date.now() - t0}ms`)
     }
     this.runPresenceCheck = run
     void run()

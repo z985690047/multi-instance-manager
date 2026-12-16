@@ -134,6 +134,7 @@ function clearDockAttention(): void {
 
 function registerIpc(): void {
   ipcMain.handle('accounts:list', () => store.accounts)
+  ipcMain.handle('presence:get', () => manager.currentPresence())
   ipcMain.handle('accounts:add', (_e, name: string) => {
     const acc = store.add(name)
     push('state:accounts', store.accounts)

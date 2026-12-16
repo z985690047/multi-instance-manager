@@ -52,6 +52,7 @@ export interface AttachEvent {
 export interface Api {
   platform: NodeJS.Platform | string
   listAccounts(): Promise<Account[]>
+  getPresence(): Promise<Record<string, Presence>>
   addAccount(name: string): Promise<Account>
   renameAccount(id: string, name: string): Promise<void>
   deleteAccount(id: string): Promise<void>
