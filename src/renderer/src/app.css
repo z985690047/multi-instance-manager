@@ -97,7 +97,7 @@ input {
   max-width: 170px;
   min-width: 96px;
   color: var(--text-2);
-  cursor: default;
+  cursor: pointer;
   flex: none;
 }
 
@@ -161,7 +161,7 @@ input {
   color: var(--text-2);
   display: grid;
   place-items: center;
-  cursor: default;
+  cursor: pointer;
 }
 
 .wc-btn:hover {
@@ -207,7 +207,7 @@ input {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  cursor: default;
+  cursor: pointer;
 }
 
 .add-btn:hover {
@@ -266,7 +266,7 @@ input {
   height: 46px;
   padding: 0 8px;
   border-radius: 8px;
-  cursor: default;
+  cursor: pointer;
 }
 
 .acc-item:hover {
@@ -365,7 +365,7 @@ input {
   color: var(--text-2);
   display: grid;
   place-items: center;
-  cursor: default;
+  cursor: pointer;
 }
 
 .acc-actions button:hover {
@@ -618,7 +618,7 @@ input {
   font-size: 11.5px;
   font-weight: 500;
   color: var(--accent);
-  cursor: default;
+  cursor: pointer;
 }
 
 .toast-cancel:hover {
@@ -652,7 +652,7 @@ input {
   display: flex;
   align-items: center;
   gap: 5px;
-  cursor: default;
+  cursor: pointer;
 }
 
 .panel-toggle:hover {
@@ -680,7 +680,7 @@ input {
   display: flex;
   align-items: center;
   gap: 5px;
-  cursor: default;
+  cursor: pointer;
   white-space: nowrap;
 }
 
@@ -696,6 +696,7 @@ input {
 
 .sync-btn:disabled {
   opacity: 0.4;
+  cursor: not-allowed;
 }
 
 /* 同步进行中：仅保留转圈与文案，不加强调底色或脉冲 */
@@ -752,7 +753,7 @@ input {
   background: transparent;
   color: var(--text-2);
   font-size: 11.5px;
-  cursor: default;
+  cursor: pointer;
   white-space: nowrap;
 }
 
@@ -791,7 +792,7 @@ input {
   padding: 0 12px;
   border-radius: 6px;
   font-size: 12px;
-  cursor: default;
+  cursor: pointer;
 }
 
 .sync-form .sync-ok {
@@ -806,6 +807,7 @@ input {
 
 .sync-form .sync-ok:disabled {
   opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .sync-form .sync-cancel {
@@ -862,7 +864,7 @@ input {
   padding: 8px 15px;
   font-size: 12px;
   color: var(--text-2);
-  cursor: default;
+  cursor: pointer;
   white-space: nowrap;
 }
 
@@ -933,7 +935,7 @@ input {
   background: transparent;
   color: var(--text-2);
   font-size: 12px;
-  cursor: default;
+  cursor: pointer;
 }
 
 .art-clear:hover {
@@ -1018,7 +1020,7 @@ input {
   border-radius: 8px;
   display: flex;
   align-items: center;
-  cursor: default;
+  cursor: pointer;
 }
 
 .pv-bar .pv-ico:hover:not(:disabled) {
@@ -1028,6 +1030,7 @@ input {
 
 .pv-bar .pv-ico:disabled {
   opacity: 0.3;
+  cursor: not-allowed;
 }
 
 .pv-bar .pv-count {
@@ -1187,7 +1190,7 @@ input {
   background: #fff;
   font-size: 11px;
   color: var(--text-2);
-  cursor: default;
+  cursor: pointer;
 }
 
 .art-meta .dl:hover {
@@ -1283,7 +1286,7 @@ input {
   background: var(--accent);
   color: #fff;
   font-size: 12px;
-  cursor: default;
+  cursor: pointer;
 }
 
 .lb-bar button:hover {
