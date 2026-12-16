@@ -26,6 +26,12 @@ contextBridge.exposeInMainWorld('api', {
   attachFromUrl: (accountId: string, url: string, target?: 'chat' | 'task') =>
     ipcRenderer.invoke('attach:from-url', { accountId, url, target }),
   cancelAttach: (accountId: string) => ipcRenderer.send('attach:cancel', accountId),
+  listPhrases: () => ipcRenderer.invoke('phrases:list'),
+  addPhrase: (text: string) => ipcRenderer.invoke('phrases:add', text),
+  updatePhrase: (id: string, text: string) => ipcRenderer.invoke('phrases:update', { id, text }),
+  deletePhrase: (id: string) => ipcRenderer.invoke('phrases:delete', id),
+  insertPhrase: (accountId: string, text: string) =>
+    ipcRenderer.invoke('phrases:insert', { accountId, text }),
   setBounds: (r: { x: number; y: number; width: number; height: number }) =>
     ipcRenderer.send('view:bounds', r),
   revealDownload: (savePath: string) => ipcRenderer.send('download:reveal', savePath),

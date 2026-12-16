@@ -459,8 +459,9 @@ const PASTE_INTO_EDITOR = `async (itemsJson) => {
   }
 }`
 
-/** 把纯文本写入 tiptap 编辑器（不生成附件）：优先 paste，未生效再退回 insertText */
-const PASTE_TEXT_INTO_EDITOR = `async (text) => {
+/** 把纯文本写入 tiptap 编辑器（不生成附件）：优先 paste，未生效再退回 insertText。
+ *  同时供快捷短语功能直接执行：wc.executeJavaScript(`(${PASTE_TEXT_INTO_EDITOR})(${JSON.stringify(text)})`) */
+export const PASTE_TEXT_INTO_EDITOR = `async (text) => {
   const container = document.querySelector('[data-testid="chat_input_input"]');
   const editor = document.querySelector('.tiptap.ProseMirror')
     || (container ? container.querySelector('[contenteditable="true"]') : null)

@@ -1,11 +1,11 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, protocol, session, shell } from 'electron'
 import { appendFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { AccountStore, type Account } from './store'
+import { AccountStore, PhraseStore, type Account } from './store'
 import { ViewManager, type Presence } from './manager'
 import { createTray, setTrayAlert, setTrayOpenHandler } from './tray'
 import { ArtifactManager } from './artifacts'
-import { AttachmentManager } from './attach'
+import { AttachmentManager, PASTE_TEXT_INTO_EDITOR } from './attach'
 import { IS_MAC } from './platform'
 
 // electron.d.ts 里 App 是全局命名空间 Electron 下的接口（模块 'electron' 只是
@@ -50,6 +50,7 @@ protocol.registerSchemesAsPrivileged([
 
 let win: BrowserWindow | null = null
 let store: AccountStore
+let phrases: PhraseStore
 let manager: ViewManager
 let artifacts: ArtifactManager
 let attachment: AttachmentManager
@@ -180,6 +181,29 @@ function registerIpc(): void {
       attachment.attachFromUrl(p.accountId, p.url, p.target)
   )
   ipcMain.on('attach:cancel', (_e, accountId: string) => attachment.cancel(accountId))
+  // 快捷短语：全局一份存储，注入复用同步文件的纯文本粘贴脚本
+  ipcMain.handle('phrases:list', () => phrases.phrases)
+  ipcMain.handle('phrases:add', (_e, text: string) => {
+    const t = String(text ?? '').replace(/\r\n/g, '\n').trim()
+    return t ? phrases.add(t) : null
+  })
+  ipcMain.handle('phrases:update', (_e, p: { id: string; text: string }) => {
+    const t = String(p?.text ?? '').replace(/\r\n/g, '\n').trim()
+    return t ? phrases.update(p.id, t) : null
+  })
+  ipcMain.handle('phrases:delete', (_e, id: string) => phrases.remove(id))
+  ipcMain.handle('phrases:insert', async (_e, p: { accountId: string; text: string }) => {
+    const wc = manager.activeWebContents(p?.accountId ?? '')
+    if (!wc || wc.isDestroyed()) return { status: 'no-view' }
+    const expr = `(${PASTE_TEXT_INTO_EDITOR})(${JSON.stringify(String(p?.text ?? ''))})`
+    try {
+      const result = (await wc.executeJavaScript(expr, true)) as unknown
+      if (result && typeof result === 'object') return result
+      return { status: String(result) }
+    } catch (err) {
+      return { status: 'error', error: String(err) }
+    }
+  })
   ipcMain.on('view:bounds', (_e, r: { x: number; y: number; width: number; height: number }) => {
     manager.setBounds(r)
   })
@@ -276,6 +300,7 @@ if (!gotLock) {
       Menu.setApplicationMenu(null)
     }
     store = new AccountStore(app.getPath('userData'))
+    phrases = new PhraseStore(app.getPath('userData'))
     streamLog = join(app.getPath('userData'), 'stream-debug.log')
     win = createWindow()
     manager = new ViewManager(win, store, push)

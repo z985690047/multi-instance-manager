@@ -49,6 +49,21 @@ export interface AttachEvent {
   filePath?: string
 }
 
+export interface Phrase {
+  id: string
+  text: string
+  createdAt: number
+}
+
+/** 快捷短语注入结果（复用同步文件的粘贴脚本返回结构） */
+export interface PhraseInsertResult {
+  status: 'ok' | 'no-editor' | 'no-effect' | 'no-view' | 'error' | string
+  via?: string
+  error?: string
+  before?: number
+  after?: number
+}
+
 export interface Api {
   platform: NodeJS.Platform | string
   listAccounts(): Promise<Account[]>
@@ -70,6 +85,11 @@ export interface Api {
     target?: 'chat' | 'task'
   ): Promise<{ ok: boolean; reason?: string }>
   cancelAttach(accountId: string): void
+  listPhrases(): Promise<Phrase[]>
+  addPhrase(text: string): Promise<Phrase | null>
+  updatePhrase(id: string, text: string): Promise<Phrase | null>
+  deletePhrase(id: string): Promise<void>
+  insertPhrase(accountId: string, text: string): Promise<PhraseInsertResult>
   setBounds(r: { x: number; y: number; width: number; height: number }): void
   revealDownload(savePath: string): void
   winControl(action: 'min' | 'max' | 'close'): void

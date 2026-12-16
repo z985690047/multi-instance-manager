@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { Account, ArtifactItem, AttachEvent, DownloadEvent, Presence, TabInfo } from './env.d'
+import type { Account, ArtifactItem, AttachEvent, DownloadEvent, Phrase, Presence, TabInfo } from './env.d'
 
 const PRESENCE_META: Record<Presence, { label: string; className: string }> = {
   logged: { label: '已登录', className: 'ok' },
@@ -127,11 +127,17 @@ export default function App() {
   const [syncOpen, setSyncOpen] = useState(false)
   const [syncUrl, setSyncUrl] = useState('')
   const [syncTarget, setSyncTarget] = useState<'chat' | 'task'>('chat')
+  const [phrases, setPhrases] = useState<Phrase[]>([])
+  const [phraseText, setPhraseText] = useState('')
+  const [phraseEditId, setPhraseEditId] = useState<string | null>(null)
+  const [phraseEditText, setPhraseEditText] = useState('')
+  const [phraseMsg, setPhraseMsg] = useState<string | null>(null)
+  const phraseMsgTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [artifacts, setArtifacts] = useState<ArtifactItem[]>([])
   const [panelOpen, setPanelOpen] = useState(true)
   const [artFilter, setArtFilter] = useState<string>('all')
   const [artKindFilter, setArtKindFilter] = useState<'all' | 'image' | 'video'>('all')
-  const [panelTab, setPanelTab] = useState<'preview' | 'artifacts'>('artifacts')
+  const [panelTab, setPanelTab] = useState<'preview' | 'artifacts' | 'phrases'>('artifacts')
   const [pvItem, setPvItem] = useState<ArtifactItem | null>(null)
   const [pvZoom, setPvZoom] = useState(75)
   const [panelW, setPanelW] = useState(355)
@@ -185,6 +191,7 @@ export default function App() {
 
   useEffect(() => {
     api.listAccounts().then(setAccounts)
+    api.listPhrases().then(setPhrases)
     api.listArtifacts().then((list) => setArtifacts(sortArtifacts(list)))
     api.getTabs().then((t) => {
       setTabs(t.tabs)
@@ -380,6 +387,76 @@ export default function App() {
     }
   }
 
+  /* ---------- 快捷短语 ---------- */
+
+  // 标题栏按钮：面板收起或不在短语页时 → 展开并切到短语页；已在短语页 → 收起面板
+  const togglePhrases = (): void => {
+    if (panelOpen && panelTab === 'phrases') {
+      setPanelOpen(false)
+    } else {
+      setPanelOpen(true)
+      setPanelTab('phrases')
+    }
+  }
+
+  useEffect(() => {
+    return () => {
+      if (phraseMsgTimer.current) clearTimeout(phraseMsgTimer.current)
+    }
+  }, [])
+
+  const showPhraseMsg = (text: string): void => {
+    if (phraseMsgTimer.current) clearTimeout(phraseMsgTimer.current)
+    setPhraseMsg(text)
+    phraseMsgTimer.current = setTimeout(() => {
+      setPhraseMsg(null)
+      phraseMsgTimer.current = null
+    }, 4000)
+  }
+
+  const handleInsertPhrase = async (p: Phrase): Promise<void> => {
+    if (!activeId || phraseEditId) return
+    const res = await api.insertPhrase(activeId, p.text)
+    if (res.status === 'ok') {
+      setPhraseMsg(null)
+      return
+    }
+    showPhraseMsg(
+      res.status === 'no-editor'
+        ? '当前页面没有输入框，请确认豆包页面已加载完成'
+        : res.status === 'no-effect'
+          ? '写入未生效，请重试'
+          : res.status === 'no-view'
+            ? '请先打开并切换到该账号'
+            : `注入失败：${res.error ?? res.status}`
+    )
+  }
+
+  const handleAddPhrase = async (): Promise<void> => {
+    const t = phraseText.trim()
+    if (!t) return
+    const p = await api.addPhrase(t)
+    if (p) {
+      setPhrases((prev) => [...prev, p])
+      setPhraseText('')
+    }
+  }
+
+  const handleUpdatePhrase = async (id: string): Promise<void> => {
+    const t = phraseEditText.trim()
+    if (t) {
+      const p = await api.updatePhrase(id, t)
+      if (p) setPhrases((prev) => prev.map((x) => (x.id === id ? p : x)))
+    }
+    setPhraseEditId(null)
+  }
+
+  const handleDeletePhrase = async (id: string): Promise<void> => {
+    await api.deletePhrase(id)
+    setPhrases((prev) => prev.filter((x) => x.id !== id))
+    if (phraseEditId === id) setPhraseEditId(null)
+  }
+
   return (
     <div className="app">
       {/* 顶部：标签页栏 + 窗口控制 */}
@@ -478,6 +555,16 @@ export default function App() {
             {syncLabel}
           </button>
         )}
+        <button
+          className={`sync-btn phrase-btn ${panelOpen && panelTab === 'phrases' ? 'on' : ''}`}
+          title={activeId ? '点击短语快速填入当前账号的输入框' : '点击短语快速填入输入框（需先打开账号）'}
+          onClick={togglePhrases}
+        >
+          <svg width="13" height="13" viewBox="0 0 14 14" fill="none">
+            <path d="M2.5 3.5h9M2.5 7h6.5M2.5 10.5h4" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+          </svg>
+          快捷短语
+        </button>
         <button
           className={`panel-toggle ${panelOpen ? 'on' : ''}`}
           title="素材面板"
@@ -655,6 +742,15 @@ export default function App() {
                   </svg>
                   产物
                 </button>
+                <button
+                  className={panelTab === 'phrases' ? 'on' : ''}
+                  onClick={() => setPanelTab('phrases')}
+                >
+                  <svg width="12" height="12" viewBox="0 0 14 14" fill="none">
+                    <path d="M2.5 3h9M2.5 6.5h6.5M2.5 10h4" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+                  </svg>
+                  短语
+                </button>
               </div>
             </div>
             {panelTab === 'artifacts' && (
@@ -692,7 +788,88 @@ export default function App() {
                 </button>
               </div>
             )}
-            {panelTab === 'preview' ? (
+            {panelTab === 'phrases' ? (
+              <div className="phrase-tab">
+                {phraseMsg && <div className="phrase-msg">{phraseMsg}</div>}
+                <div className="phrase-list">
+                  {phrases.map((p) =>
+                    phraseEditId === p.id ? (
+                      <div className="phrase-item editing" key={p.id}>
+                        <textarea
+                          autoFocus
+                          className="phrase-edit"
+                          value={phraseEditText}
+                          onChange={(e) => setPhraseEditText(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void handleUpdatePhrase(p.id)
+                            if (e.key === 'Escape') setPhraseEditId(null)
+                          }}
+                        />
+                        <div className="phrase-edit-row">
+                          <button className="phrase-save" onClick={() => void handleUpdatePhrase(p.id)}>
+                            保存
+                          </button>
+                          <button className="phrase-cancel" onClick={() => setPhraseEditId(null)}>
+                            取消
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="phrase-item" key={p.id} onClick={() => void handleInsertPhrase(p)}>
+                        <div className="phrase-text" title={p.text}>
+                          {p.text}
+                        </div>
+                        <div className="phrase-actions">
+                          <button
+                            title="编辑"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              setPhraseEditId(p.id)
+                              setPhraseEditText(p.text)
+                            }}
+                          >
+                            <svg width="12" height="12" viewBox="0 0 14 14" fill="none">
+                              <path d="M9.5 1.8l2.7 2.7L4.7 12H2V9.3l7.5-7.5z" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
+                            </svg>
+                          </button>
+                          <button
+                            className="danger"
+                            title="删除"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              void handleDeletePhrase(p.id)
+                            }}
+                          >
+                            <svg width="12" height="12" viewBox="0 0 14 14" fill="none">
+                              <path d="M2 3.5h10M5.5 3.5V2h3v1.5M3.5 3.5L4 12h6l.5-8.5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
+                            </svg>
+                          </button>
+                        </div>
+                      </div>
+                    )
+                  )}
+                  {!phrases.length && <div className="phrase-empty">还没有短语，在下方添加后点击即可填入</div>}
+                </div>
+                <div className="phrase-add">
+                  <textarea
+                    className="phrase-input"
+                    placeholder="输入短语内容（Ctrl/Cmd+Enter 添加）"
+                    value={phraseText}
+                    onChange={(e) => setPhraseText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void handleAddPhrase()
+                    }}
+                  />
+                  <button
+                    className="phrase-add-btn"
+                    disabled={!phraseText.trim()}
+                    onClick={() => void handleAddPhrase()}
+                  >
+                    添加
+                  </button>
+                </div>
+              </div>
+            ) : panelTab === 'preview' ? (
               pvItem ? (
                 <div className="pv">
                   <div className="pv-stage">
