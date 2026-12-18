@@ -108,6 +108,14 @@ function VideoThumb({
   )
 }
 
+// 从 localStorage 读取持久化的面板宽度，越界/非法值回退到默认并钳制
+const initW = (key: string, fallback: number, min: number, max: number): number => {
+  const raw = localStorage.getItem(key)
+  if (!raw) return fallback
+  const v = Number(raw)
+  return Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback
+}
+
 export default function App() {
   const api = window.api
   const isMac = api.platform === 'darwin'
@@ -140,24 +148,43 @@ export default function App() {
   const [panelTab, setPanelTab] = useState<'preview' | 'artifacts' | 'phrases'>('artifacts')
   const [pvItem, setPvItem] = useState<ArtifactItem | null>(null)
   const [pvZoom, setPvZoom] = useState(75)
-  const [panelW, setPanelW] = useState(355)
-  const dragRef = useRef<{ startX: number; startW: number } | null>(null)
+  const [panelW, setPanelW] = useState(() => initW('ui.panelW', 355, 200, 720))
+  const [sideW, setSideW] = useState(() => initW('ui.sideW', 232, 120, 230))
+  const dragRef = useRef<{ startX: number; startW: number; target: 'side' | 'panel'; lastW: number } | null>(null)
   const viewRef = useRef<HTMLDivElement>(null)
 
-  // 拖拽面板左边缘调整宽度
+  // 拖拽面板边缘调整宽度
+  const startSideResize = (e: React.MouseEvent): void => {
+    dragRef.current = { startX: e.clientX, startW: sideW, target: 'side', lastW: sideW }
+    document.body.style.cursor = 'col-resize'
+    e.preventDefault()
+  }
+
   const startResize = (e: React.MouseEvent): void => {
-    dragRef.current = { startX: e.clientX, startW: panelW }
+    dragRef.current = { startX: e.clientX, startW: panelW, target: 'panel', lastW: panelW }
     document.body.style.cursor = 'col-resize'
     e.preventDefault()
   }
 
   useEffect(() => {
     const move = (e: MouseEvent): void => {
-      if (!dragRef.current) return
-      const w = dragRef.current.startW - (e.clientX - dragRef.current.startX)
-      setPanelW(Math.min(720, Math.max(200, w)))
+      const d = dragRef.current
+      if (!d) return
+      if (d.target === 'side') {
+        const w = Math.min(230, Math.max(120, d.startW + (e.clientX - d.startX)))
+        d.lastW = w
+        setSideW(w)
+      } else {
+        const w = Math.min(720, Math.max(200, d.startW - (e.clientX - d.startX)))
+        d.lastW = w
+        setPanelW(w)
+      }
     }
     const up = (): void => {
+      const d = dragRef.current
+      if (d) {
+        localStorage.setItem(d.target === 'side' ? 'ui.sideW' : 'ui.panelW', String(d.lastW))
+      }
       dragRef.current = null
       document.body.style.cursor = ''
     }
@@ -592,7 +619,7 @@ export default function App() {
 
       <div className="body">
         {/* 左侧：账号列表 */}
-        <aside className="sidebar">
+        <aside className="sidebar" style={{ width: sideW }}>
           <div className="side-head">
             {adding ? (
               <input
@@ -702,6 +729,8 @@ export default function App() {
             共 {accounts.length} 个账号 · {loggedCount} 已登录 · 已打开 {openCount}
           </div>
         </aside>
+
+        <div className="sidebar-resizer" onMouseDown={startSideResize} />
 
         {/* 中间：网页容器 */}
         <main className="view-area" ref={viewRef}>

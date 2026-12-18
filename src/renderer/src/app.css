@@ -183,7 +183,6 @@ textarea {
 }
 
 .sidebar {
-  width: 232px;
   flex: none;
   background: var(--panel);
   border-right: 1px solid var(--border);
@@ -1042,15 +1041,28 @@ textarea {
 }
 
 /* ---------- 右侧产物面板 ---------- */
-.panel-resizer {
+.panel-resizer,
+.sidebar-resizer {
   width: 4px;
   flex: none;
   cursor: col-resize;
   background: transparent;
   transition: background 0.15s ease;
+  position: relative;
+  z-index: 1;
 }
 
-.panel-resizer:hover {
+/* 负 margin 覆盖到相邻 DOM 面板边缘，消除 4px 占位缝隙；不能朝 view-area 方向覆盖（原生视图会盖住 DOM 热区） */
+.sidebar-resizer {
+  margin-left: -4px;
+}
+
+.panel-resizer {
+  margin-right: -4px;
+}
+
+.panel-resizer:hover,
+.sidebar-resizer:hover {
   background: var(--primary, #3370ff);
   opacity: 0.4;
 }
