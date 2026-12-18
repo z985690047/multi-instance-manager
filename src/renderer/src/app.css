@@ -267,6 +267,7 @@ textarea {
   height: 46px;
   padding: 0 8px;
   border-radius: 8px;
+  margin-bottom: 2px;
   cursor: pointer;
 }
 
@@ -321,6 +322,7 @@ textarea {
   content: '';
   width: 6px;
   height: 6px;
+  flex-shrink: 0;
   border-radius: 50%;
   background: currentColor;
 }
