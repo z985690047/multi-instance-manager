@@ -13,6 +13,29 @@ const USER_INFO_URL =
 const NICK_RETRY_MS = 10 * 60 * 1000 // 昵称拉取失败后的重试间隔
 const MAX_ALIVE_VIEWS = 8 // LRU 保活上限，超出销毁最久未用的后台视图（登录态仍在 partition）
 
+/** 切换回账号后聚焦聊天输入框：事件挂 .tiptap.ProseMirror 真根节点，外层 [data-testid="chat_input_input"] 仅作兜底。
+ *  编辑器内无 selection 时才把光标折叠到末尾，避免覆盖用户原光标位置 */
+const FOCUS_EDITOR_SNIPPET = `(function () {
+  var container = document.querySelector('[data-testid="chat_input_input"]');
+  var editor = document.querySelector('.tiptap.ProseMirror')
+    || (container ? (container.querySelector('[contenteditable="true"]') || container) : null);
+  if (!editor) return 'no-editor';
+  try { editor.focus(); } catch (e) { /* ignore */ }
+  try {
+    var sel = window.getSelection();
+    var inside = !!(sel && sel.rangeCount > 0 && editor.contains(sel.anchorNode));
+    if (!inside) {
+      var range = document.createRange();
+      range.selectNodeContents(editor);
+      range.collapse(false);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+  } catch (e) { /* ignore */ }
+  var active = document.activeElement;
+  return active === editor ? 'focused' : 'miss:' + String(active && active.className).slice(0, 60);
+})()`
+
 interface PushFn {
   (channel: string, payload: unknown): void
 }
@@ -191,6 +214,23 @@ export class ViewManager {
     view.setBounds(this.bounds)
     this.win.focusOnWebView?.()
     this.pushTabs()
+    this.focusEditorSoon(id)
+  }
+
+  /** 切换回账号后自动聚焦豆包聊天输入框；新打开/重建的页面加载后豆包自身会聚焦，无需注入 */
+  private focusEditorSoon(id: string): void {
+    const view = this.views.get(id)
+    if (!view || view.webContents.isDestroyed()) return
+    const wc = view.webContents
+    if (wc.isLoading()) return
+    setTimeout(() => {
+      // 期间用户又切走时不再注入，避免把焦点抢到后台页面
+      if (this.activeId !== id || wc.isDestroyed()) return
+      wc.focus() // 原生键盘焦点先交给该视图，否则页面内 element.focus() 不显示光标
+      wc.executeJavaScript(FOCUS_EDITOR_SNIPPET)
+        .then((r) => console.log(`[focus-editor] ${id}: ${r}`))
+        .catch(() => {})
+    }, 120) // 视图已存在：稍等一帧让视图挂回并恢复渲染
   }
 
   closeTab(id: string): void {
