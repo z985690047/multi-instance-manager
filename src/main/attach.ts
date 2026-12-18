@@ -2,7 +2,6 @@ import { app, net, session, type WebContents } from 'electron'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
-import dns from 'node:dns/promises'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import zlib from 'node:zlib'
@@ -74,40 +73,6 @@ function errMsg(e: unknown): string {
     return m
   }
   return String(e)
-}
-
-function isIpLiteral(host: string): boolean {
-  return /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(':')
-}
-
-function isPrivateIp(raw: string): boolean {
-  const ip = raw.replace(/^\[|\]$/g, '').toLowerCase()
-  if (ip === '::' || ip === '::1') return true
-  if (ip.startsWith('fe80:') || ip.startsWith('fc') || ip.startsWith('fd')) return true
-  if (ip.startsWith('::ffff:')) return isPrivateIp(ip.slice(7))
-  const m = ip.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
-  if (!m) return false
-  const a = Number(m[1])
-  const b = Number(m[2])
-  if (a === 0 || a === 10 || a === 127) return true
-  if (a === 169 && b === 254) return true
-  if (a === 172 && b >= 16 && b <= 31) return true
-  if (a === 192 && b === 168) return true
-  if (a === 100 && b >= 64 && b <= 127) return true
-  return false
-}
-
-async function assertPublicHost(hostname: string): Promise<void> {
-  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase()
-  if (host === 'localhost' || host.endsWith('.localhost')) {
-    throw new Error('不允许访问本机地址')
-  }
-  if (isIpLiteral(host)) {
-    if (isPrivateIp(host)) throw new Error('不允许访问内网地址')
-    return
-  }
-  const addrs = await dns.lookup(host, { all: true }).catch(() => [])
-  if (addrs.some((a) => isPrivateIp(a.address))) throw new Error('不允许访问内网地址')
 }
 
 function parseTarget(raw: string): URL {
@@ -1245,7 +1210,6 @@ export class AttachmentManager {
     let url: URL
     try {
       url = parseTarget(rawUrl)
-      await assertPublicHost(url.hostname)
     } catch (e) {
       return fail(errMsg(e))
     }
@@ -1355,7 +1319,7 @@ export class AttachmentManager {
    * 默认用主进程会话（不带任何 Cookie，避免把账号数据泄露给任意站点）；
    * 仅当服务端明确要求登录态（401/403）时，才用该账号视图所在 session
    * （persist:doubao_<id>，含该分区里登录过的站点 Cookie）重试一次。
-   * 重定向仍由调用方逐跳处理，公网校验不受影响。
+   * 重定向由调用方逐跳处理，Cookie 策略每一跳保持一致。
    */
   private async fetchHop(
     current: URL,
@@ -1391,9 +1355,8 @@ export class AttachmentManager {
     let current = start
     let res: Response | null = null
 
-    // 手动跟随重定向：每一跳都重新做公网校验，避免重定向到内网
+    // 手动跟随重定向：自动 net.fetch 不跟 30x（避免跨域语义差异），逐跳换 URL 继续请求
     for (let i = 0; i <= MAX_REDIRECTS; i++) {
-      await assertPublicHost(current.hostname)
       res = await this.fetchHop(current, accountId, jobId, signal)
       if ([301, 302, 303, 307, 308].includes(res.status)) {
         const loc = res.headers.get('location')
