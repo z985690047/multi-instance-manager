@@ -32,6 +32,13 @@ contextBridge.exposeInMainWorld('api', {
   deletePhrase: (id: string) => ipcRenderer.invoke('phrases:delete', id),
   insertPhrase: (accountId: string, text: string) =>
     ipcRenderer.invoke('phrases:insert', { accountId, text }),
+  getSettings: () => ipcRenderer.invoke('settings:get'),
+  setNaming: (naming: { mode: string; custom: string }) =>
+    ipcRenderer.invoke('settings:set-naming', naming),
+  setPhraseSettings: (ps: { mode: string; autoSend: boolean }) =>
+    ipcRenderer.invoke('settings:set-phrase', ps),
+  openSettings: () => ipcRenderer.invoke('settings:open'),
+  closeSettings: () => ipcRenderer.invoke('settings:close'),
   setBounds: (r: { x: number; y: number; width: number; height: number }) =>
     ipcRenderer.send('view:bounds', r),
   revealDownload: (savePath: string) => ipcRenderer.send('download:reveal', savePath),

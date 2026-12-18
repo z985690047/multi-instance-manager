@@ -1,7 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, protocol, session, shell } from 'electron'
 import { appendFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { AccountStore, PhraseStore, type Account } from './store'
+import { AccountStore, PhraseStore, SettingsStore, type Account } from './store'
 import { ViewManager, type Presence } from './manager'
 import { createTray, setTrayAlert, setTrayOpenHandler } from './tray'
 import { ArtifactManager } from './artifacts'
@@ -49,8 +49,10 @@ protocol.registerSchemesAsPrivileged([
 ])
 
 let win: BrowserWindow | null = null
+let settingsWin: BrowserWindow | null = null
 let store: AccountStore
 let phrases: PhraseStore
+let settingsStore: SettingsStore
 let manager: ViewManager
 let artifacts: ArtifactManager
 let attachment: AttachmentManager
@@ -108,6 +110,53 @@ function createWindow(): BrowserWindow {
   }
 
   return w
+}
+
+/** 设置窗口：独立 BrowserWindow（模态挂主窗口），原生窗口天然盖住豆包 WebContentsView，主窗口 DOM 无需 overlay hack */
+function createSettingsWindow(): void {
+  if (settingsWin && !settingsWin.isDestroyed()) {
+    settingsWin.show()
+    settingsWin.focus()
+    return
+  }
+  const parent = win && !win.isDestroyed() ? win : null
+  const [px, py] = parent ? parent.getPosition() : [0, 0]
+  const [pw, ph] = parent ? parent.getSize() : [1320, 840]
+  const sw = 660
+  const sh = 560
+  const w = new BrowserWindow({
+    parent: parent ?? undefined,
+    modal: !!parent,
+    x: px + Math.round((pw - sw) / 2),
+    y: py + Math.round((ph - sh) / 2),
+    width: sw,
+    height: sh,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    show: false,
+    // 无边框且不带红绿灯（设置窗口只需关闭，有 × 和 Esc），标题栏可整体用于拖动
+    frame: false,
+    title: '设置',
+    backgroundColor: '#ffffff',
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js')
+    }
+  })
+  settingsWin = w
+  w.on('closed', () => {
+    settingsWin = null
+  })
+  w.once('ready-to-show', () => w.show())
+  w.setMenu(null)
+  // 同一渲染入口，用 hash 路由区分：#settings 只渲染设置面板
+  if (process.env['ELECTRON_RENDERER_URL']) {
+    void w.loadURL(process.env['ELECTRON_RENDERER_URL'] + '/#settings')
+  } else {
+    void w.loadFile(join(__dirname, '../renderer/index.html'), { hash: 'settings' })
+  }
 }
 
 function push(channel: string, payload: unknown): void {
@@ -195,14 +244,37 @@ function registerIpc(): void {
   ipcMain.handle('phrases:insert', async (_e, p: { accountId: string; text: string }) => {
     const wc = manager.activeWebContents(p?.accountId ?? '')
     if (!wc || wc.isDestroyed()) return { status: 'no-view' }
-    const expr = `(${PASTE_TEXT_INTO_EDITOR})(${JSON.stringify(String(p?.text ?? ''))})`
+    // 按设置面板的快捷短语规则注入：写入位置 + 是否自动发送
+    const { mode, autoSend } = settingsStore.settings.phrase
+    const expr = `(${PASTE_TEXT_INTO_EDITOR})(${JSON.stringify(String(p?.text ?? ''))}, ${JSON.stringify(mode)}, ${autoSend})`
     try {
       const result = (await wc.executeJavaScript(expr, true)) as unknown
-      if (result && typeof result === 'object') return result
+      if (result && typeof result === 'object') return { autoSend, ...result }
       return { status: String(result) }
     } catch (err) {
       return { status: 'error', error: String(err) }
     }
+  })
+  // 设置：同步文件命名规则 + 快捷短语填入规则；get 附带 version 供「关于」展示
+  ipcMain.handle('settings:get', () => ({ ...settingsStore.settings, version: app.getVersion() }))
+  ipcMain.handle('settings:set-naming', (_e, n: { mode?: string; custom?: string }) => {
+    const mode =
+      n?.mode === 'prefix' || n?.mode === 'dated' || n?.mode === 'custom' ? n.mode : 'filename'
+    const custom =
+      typeof n?.custom === 'string' ? n.custom.replace(/[\r\n]/g, '').trim().slice(0, 100) : ''
+    return settingsStore.update({ mode, custom })
+  })
+  ipcMain.handle('settings:set-phrase', (_e, ps: { mode?: string; autoSend?: boolean }) => {
+    const mode =
+      ps?.mode === 'prepend' || ps?.mode === 'replace' ? ps.mode : 'append'
+    return settingsStore.updatePhrase({ mode, autoSend: ps?.autoSend === true })
+  })
+  // 设置窗口：独立 BrowserWindow，主窗口里只发起打开/关闭
+  ipcMain.handle('settings:open', () => {
+    createSettingsWindow()
+  })
+  ipcMain.handle('settings:close', () => {
+    if (settingsWin && !settingsWin.isDestroyed()) settingsWin.close()
   })
   ipcMain.on('view:bounds', (_e, r: { x: number; y: number; width: number; height: number }) => {
     manager.setBounds(r)
@@ -301,6 +373,7 @@ if (!gotLock) {
     }
     store = new AccountStore(app.getPath('userData'))
     phrases = new PhraseStore(app.getPath('userData'))
+    settingsStore = new SettingsStore(app.getPath('userData'))
     streamLog = join(app.getPath('userData'), 'stream-debug.log')
     win = createWindow()
     manager = new ViewManager(win, store, push)
@@ -339,7 +412,8 @@ if (!gotLock) {
     attachment = new AttachmentManager(
       push,
       (id) => manager.activeWebContents(id),
-      app.getPath('userData')
+      app.getPath('userData'),
+      () => settingsStore.settings.naming
     )
 
     // 视频代理：artifactstream://v/<item.id>，经对应账号 session 转发，透传 Range 支持拖动

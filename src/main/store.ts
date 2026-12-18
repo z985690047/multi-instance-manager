@@ -143,3 +143,92 @@ export class AccountStore {
     this.save()
   }
 }
+
+export type NamingMode = 'filename' | 'prefix' | 'dated' | 'custom'
+
+export interface NamingSettings {
+  mode: NamingMode
+  /** mode=custom 时使用的自定义模板，占位符形如 {filename} */
+  custom: string
+}
+
+/** 短语写入输入框的位置：append 接在已有内容末尾 / prepend 放到开头 / replace 清空后仅写入短语 */
+export type PhraseInsertMode = 'append' | 'prepend' | 'replace'
+
+export const PHRASE_MODES: PhraseInsertMode[] = ['append', 'prepend', 'replace']
+
+/** 快捷短语填入豆包输入框的规则 */
+export interface PhraseSettings {
+  mode: PhraseInsertMode
+  /** 填入成功后模拟回车自动发送 */
+  autoSend: boolean
+}
+
+export interface AppSettings {
+  naming: NamingSettings
+  phrase: PhraseSettings
+}
+
+const NAMING_MODES: NamingMode[] = ['filename', 'prefix', 'dated', 'custom']
+
+/** 全局应用设置：settings.json 单文件持久化（同步文件命名规则 + 快捷短语填入规则） */
+export class SettingsStore {
+  private file: string
+  settings: AppSettings
+
+  constructor(dir: string) {
+    this.file = path.join(dir, 'settings.json')
+    this.settings = this.load()
+  }
+
+  private load(): AppSettings {
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.file, 'utf8')) as Partial<AppSettings> | null
+      const n = raw?.naming
+      const ph = raw?.phrase
+      return {
+        naming: {
+          mode: n && NAMING_MODES.includes(n.mode) ? n.mode : 'filename',
+          custom: typeof n?.custom === 'string' ? n.custom.slice(0, 100) : ''
+        },
+        phrase: {
+          mode: ph && PHRASE_MODES.includes(ph.mode) ? ph.mode : 'append',
+          autoSend: ph?.autoSend === true
+        }
+      }
+    } catch {
+      return { naming: { mode: 'filename', custom: '' }, phrase: { mode: 'append', autoSend: false } }
+    }
+  }
+
+  update(naming: NamingSettings): AppSettings {
+    this.settings = {
+      naming: {
+        mode: NAMING_MODES.includes(naming.mode) ? naming.mode : 'filename',
+        custom: naming.custom.replace(/[\r\n]/g, '').trim().slice(0, 100)
+      },
+      phrase: this.settings.phrase
+    }
+    this.save()
+    return this.settings
+  }
+
+  updatePhrase(phrase: PhraseSettings): AppSettings {
+    this.settings = {
+      naming: this.settings.naming,
+      phrase: {
+        mode: PHRASE_MODES.includes(phrase.mode) ? phrase.mode : 'append',
+        autoSend: phrase.autoSend === true
+      }
+    }
+    this.save()
+    return this.settings
+  }
+
+  private save(): void {
+    fs.mkdirSync(path.dirname(this.file), { recursive: true })
+    const tmp = this.file + '.tmp'
+    fs.writeFileSync(tmp, JSON.stringify(this.settings, null, 2))
+    fs.renameSync(tmp, this.file)
+  }
+}

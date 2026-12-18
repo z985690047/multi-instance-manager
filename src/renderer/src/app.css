@@ -1534,3 +1534,285 @@ textarea {
 .lb-bar button:hover {
   filter: brightness(1.1);
 }
+
+/* ---------------- 设置（独立窗口，hash #settings）：左分类 tab + 右内容 ---------------- */
+
+.app-settings {
+  width: 100vw;
+  height: 100vh;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.settings-frame {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.settings-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--border);
+  -webkit-app-region: drag; /* 无边框窗口：标题栏可拖动 */
+}
+
+.settings-head button {
+  -webkit-app-region: no-drag;
+}
+
+.settings-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.settings-saved {
+  font-size: 11px;
+  color: var(--ok);
+}
+
+.settings-close {
+  margin-left: auto;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.settings-close:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.settings-body {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
+.settings-side {
+  width: 140px;
+  flex: none;
+  padding: 10px 8px;
+  border-right: 1px solid var(--border);
+  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.settings-side button {
+  height: 30px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.settings-side button:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.settings-side button.on {
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.settings-main {
+  flex: 1;
+  min-width: 0;
+  padding: 14px 16px;
+  overflow: auto;
+}
+
+.settings-desc {
+  margin: 0 0 12px;
+  font-size: 12px;
+  color: var(--text-2);
+  line-height: 1.6;
+}
+
+.settings-opts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.settings-opt {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  cursor: pointer;
+}
+
+.settings-opt:hover {
+  border-color: var(--accent);
+}
+
+.settings-opt.on {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+}
+
+.settings-opt input[type='radio'] {
+  accent-color: var(--accent);
+  margin: 0;
+  flex: none;
+}
+
+.opt-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.opt-label {
+  font-size: 12.5px;
+  color: var(--text);
+  font-weight: 500;
+}
+
+.opt-desc {
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+
+.opt-tpl {
+  font-size: 11px;
+  color: var(--text-2);
+  background: var(--hover);
+  padding: 2px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+
+.settings-input {
+  height: 30px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0 10px;
+  font-size: 12.5px;
+  color: var(--text);
+  background: var(--bg);
+  outline: none;
+}
+
+.settings-input:focus {
+  border-color: var(--accent);
+}
+
+.settings-hint b {
+  color: var(--text);
+  font-weight: 500;
+}
+
+/* 设置分组小标题（快捷短语 tab：写入位置 / 发送行为） */
+.settings-group {
+  margin: 16px 0 8px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+
+.settings-opts + .settings-group {
+  margin-top: 16px;
+}
+
+.settings-opt input[type='checkbox'] {
+  accent-color: var(--accent);
+  margin: 0;
+  flex: none;
+}
+
+/* 设置内容底部：恢复默认按钮 */
+.settings-foot {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.settings-reset {
+  height: 26px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.settings-reset:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.settings-reset:active {
+  transform: translateY(1px);
+}
+
+.settings-hint {
+  margin: 12px 0 0;
+  font-size: 11.5px;
+  color: var(--text-2);
+  line-height: 1.8;
+}
+
+.settings-hint code {
+  font-size: 11px;
+  background: var(--hover);
+  border-radius: 4px;
+  padding: 1px 5px;
+  color: var(--text);
+}
+
+.settings-preview {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.settings-preview b {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.settings-about .about-name {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 4px;
+}
+
+.settings-about .about-ver {
+  font-size: 12px;
+  color: var(--text-2);
+  margin-bottom: 12px;
+}
+
+.settings-about p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-2);
+  line-height: 1.7;
+}

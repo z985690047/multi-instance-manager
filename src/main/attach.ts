@@ -5,6 +5,7 @@ import path from 'node:path'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import zlib from 'node:zlib'
+import type { NamingSettings } from './store'
 
 type PushFn = (channel: string, payload: unknown) => void
 type DebuggerSession = WebContents['debugger']
@@ -285,10 +286,24 @@ async function readTextContent(filePath: string): Promise<string> {
   return raw.replace(/^\uFEFF/, '')
 }
 
-/** 新对话命名：同步文件名去掉扩展名后的纯文件名 */
-function conversationNameOf(filename: string): string {
-  const stem = path.basename(filename, path.extname(filename)).trim()
-  return stem || '视频'
+/** 命名预设对应的模板（与渲染层 NAMING_PRESETS 保持一致）；custom 模板存于设置里 */
+const NAMING_TEMPLATES: Record<Exclude<NamingSettings['mode'], 'custom'>, string> = {
+  filename: '{filename}',
+  prefix: '生成{filename}',
+  dated: '{filename}-{MMDD}'
+}
+
+/** 模板占位符替换：{filename} 文件名去扩展名、{ext} 扩展名、{date}/{time}/{MMDD} 日期时间 */
+function applyNamingTemplate(tpl: string, filename: string, now = new Date()): string {
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  const map: Record<string, string> = {
+    filename: path.basename(filename, path.extname(filename)).trim(),
+    ext: path.extname(filename).replace(/^\./, ''),
+    date: `${now.getMonth() + 1}-${now.getDate()}`,
+    MMDD: `${pad(now.getMonth() + 1)}${pad(now.getDate())}`,
+    time: `${pad(now.getHours())}:${pad(now.getMinutes())}`
+  }
+  return tpl.replace(/\{(\w+)\}/g, (m, k: string) => map[k] ?? m)
 }
 
 /* ---------------- 页面注入表达式 ---------------- */
@@ -425,8 +440,11 @@ const PASTE_INTO_EDITOR = `async (itemsJson) => {
 }`
 
 /** 把纯文本写入 tiptap 编辑器（不生成附件）：优先 paste，未生效再退回 insertText。
- *  同时供快捷短语功能直接执行：wc.executeJavaScript(`(${PASTE_TEXT_INTO_EDITOR})(${JSON.stringify(text)})`) */
-export const PASTE_TEXT_INTO_EDITOR = `async (text) => {
+ *  mode：append 光标移到末尾后写入（默认）/ prepend 写到开头 / replace 全选清空后写入；
+ *  autoSend：写入成功后模拟回车发送，以输入框被清空为发送成功判定，未确认时 sent=false。
+ *  供快捷短语功能执行：wc.executeJavaScript(`(${PASTE_TEXT_INTO_EDITOR})(${JSON.stringify(text)}, ${JSON.stringify(mode)}, ${autoSend})`)；
+ *  同步文件注入仅传 text，按默认 append 行为写入。 */
+export const PASTE_TEXT_INTO_EDITOR = `async (text, mode = 'append', autoSend = false) => {
   const container = document.querySelector('[data-testid="chat_input_input"]');
   const editor = document.querySelector('.tiptap.ProseMirror')
     || (container ? container.querySelector('[contenteditable="true"]') : null)
@@ -435,6 +453,45 @@ export const PASTE_TEXT_INTO_EDITOR = `async (text) => {
   const before = (editor.textContent || '').length;
   try { editor.focus(); } catch (e) { /* ignore */ }
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // 按写入位置摆放光标/选区：append 移到末尾、prepend 移到开头、replace 全选后清空
+  try {
+    const sel = window.getSelection();
+    if (sel) {
+      // 光标精确落在文本节点上：元素边界的 offset 是子节点索引，部分编辑器读取会产生位置歧义
+      const textNodeAt = (pos) => {
+        const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+        let node = null;
+        let last = null;
+        while ((node = walker.nextNode())) {
+          last = node;
+          if (pos === 'start') return node;
+        }
+        return last;
+      };
+      if (mode === 'replace') {
+        const range = document.createRange();
+        range.selectNodeContents(editor);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        document.execCommand('delete');
+      } else {
+        const tn = textNodeAt(mode === 'prepend' ? 'start' : 'end');
+        const range = document.createRange();
+        if (tn) {
+          range.setStart(tn, mode === 'prepend' ? 0 : tn.length);
+          range.collapse(true);
+        } else {
+          range.selectNodeContents(editor);
+          range.collapse(mode === 'prepend');
+        }
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+    }
+  } catch (e) { /* ignore */ }
+  // ProseMirror 接管 paste 且按其「内部选区」决定插入位置；它对 DOM selectionchange 有约 20ms 的防抖同步。
+  // 程序化改光标/清空后立即 paste 会抢在同步之前执行，导致 prepend/replace 落在原光标处（末尾），故先等待同步完成。
+  await sleep(120);
   let via = '';
   try {
     const dt = new DataTransfer();
@@ -446,12 +503,14 @@ export const PASTE_TEXT_INTO_EDITOR = `async (text) => {
   } catch (e) { /* ignore */ }
   const deadline = Date.now() + 1500;
   let after = before;
+  // replace 以「写入后有内容」为生效判定（清空后写入）；其余以长度增加判定
+  const hit = () => (mode === 'replace' ? after > 0 : after > before);
   while (Date.now() < deadline) {
     after = (editor.textContent || '').length;
-    if (after > before) break;
+    if (hit()) break;
     await sleep(100);
   }
-  if (after <= before) {
+  if (!hit()) {
     try {
       const ok = document.execCommand('insertText', false, text);
       if (ok) via = 'insertText';
@@ -459,7 +518,36 @@ export const PASTE_TEXT_INTO_EDITOR = `async (text) => {
     await sleep(150);
     after = (editor.textContent || '').length;
   }
-  return { status: after > before ? 'ok' : 'no-effect', via: via || 'none', before, after };
+  if (!hit()) return { status: 'no-effect', via: via || 'none', before, after };
+  // 自动发送：先派发回车，输入框未被清空再尝试点发送按钮；以文本清空为发送成功信号
+  let sent = false;
+  if (autoSend) {
+    const empty = () => !(editor.textContent || '').trim();
+    try {
+      const opts = { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', keyCode: 13, which: 13 };
+      editor.dispatchEvent(new KeyboardEvent('keydown', opts));
+      editor.dispatchEvent(new KeyboardEvent('keyup', opts));
+    } catch (e) { /* ignore */ }
+    await sleep(500);
+    if (empty()) {
+      sent = true;
+    } else {
+      try {
+        const btn = Array.from(document.querySelectorAll('button')).find((b) => {
+          if (b.disabled) return false;
+          const label = (b.getAttribute('aria-label') || b.getAttribute('title') || '').toLowerCase();
+          return /发送|send/.test(label);
+        });
+        if (btn) btn.click();
+      } catch (e) { /* ignore */ }
+      const deadline2 = Date.now() + 2000;
+      while (Date.now() < deadline2) {
+        if (empty()) { sent = true; break; }
+        await sleep(150);
+      }
+    }
+  }
+  return { status: 'ok', via: via || 'none', before, after, sent };
 }`
 
 /** 页面结构快照：file input、附件按钮候选、编辑器容器、附件条目与全量 testid 计数 */
@@ -752,11 +840,29 @@ export class AttachmentManager {
   private getView: (accountId: string) => WebContents | null
   private jobs = new Map<string, Job>()
   private logFile: string
+  private getNaming: () => NamingSettings
 
-  constructor(push: PushFn, getView: (accountId: string) => WebContents | null, userDataDir: string) {
+  constructor(
+    push: PushFn,
+    getView: (accountId: string) => WebContents | null,
+    userDataDir: string,
+    getNaming: () => NamingSettings
+  ) {
     this.push = push
     this.getView = getView
+    this.getNaming = getNaming
     this.logFile = path.join(userDataDir, 'attach-debug.log')
+  }
+
+  /** 按设置把同步文件名解析成对话/任务命名；结果为空时回退文件名 */
+  private resolveName(filename: string): string {
+    const n = this.getNaming()
+    const tpl = n.mode === 'custom' ? n.custom : NAMING_TEMPLATES[n.mode]
+    const name = applyNamingTemplate(tpl, filename)
+      .replace(/[\r\n]/g, '')
+      .trim()
+      .slice(0, 60)
+    return name || path.basename(filename, path.extname(filename)).trim() || '视频'
   }
 
   /** 追加诊断日志；单文件超过 2MB 时滚动为 attach-debug.log.1，只保留一份历史 */
@@ -1256,7 +1362,7 @@ export class AttachmentManager {
 
       // 新对话模式：zip 先解压，.txt 解析成文本注入而不是当作附件
       const chat = target === 'chat'
-      const convoName = conversationNameOf(downloaded.filename)
+      const convoName = this.resolveName(downloaded.filename)
       if (chat && isZipName(downloaded.filename, downloaded.mime)) {
         const extracted = await this.extractZip(downloaded.path, accountId, jobId)
         const texts: string[] = []

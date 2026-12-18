@@ -1,5 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { Account, ArtifactItem, AttachEvent, DownloadEvent, Phrase, Presence, TabInfo } from './env.d'
+import type {
+  Account,
+  ArtifactItem,
+  AttachEvent,
+  DownloadEvent,
+  NamingMode,
+  NamingSettings,
+  Phrase,
+  PhraseInsertMode,
+  PhraseSettings,
+  Presence,
+  TabInfo
+} from './env.d'
 
 const PRESENCE_META: Record<Presence, { label: string; className: string }> = {
   logged: { label: '已登录', className: 'ok' },
@@ -23,6 +35,44 @@ function fmtBytes(n: number): string {
 /** 产物按生成时间倒序（最新在前），避免到达先后影响排序 */
 function sortArtifacts(list: ArtifactItem[]): ArtifactItem[] {
   return [...list].sort((a, b) => b.time - a.time)
+}
+
+/** 命名预设（与主进程 NAMING_TEMPLATES 保持一致） */
+const NAMING_PRESETS: {
+  mode: Exclude<NamingMode, 'custom'>
+  label: string
+  tpl: string
+  desc: string
+}[] = [
+  { mode: 'filename', label: '纯文件名', tpl: '{filename}', desc: '黑豆视频' },
+  { mode: 'prefix', label: '生成前缀', tpl: '生成{filename}', desc: '生成黑豆视频' },
+  { mode: 'dated', label: '文件名+日期', tpl: '{filename}-{MMDD}', desc: '黑豆视频-1218' }
+]
+
+/** 快捷短语写入位置选项（与主进程 PHRASE_MODES 保持一致） */
+const PHRASE_MODE_OPTIONS: {
+  mode: PhraseInsertMode
+  label: string
+  desc: string
+  sample: string
+}[] = [
+  { mode: 'append', label: '追加到末尾', desc: '保留输入框已有内容，短语接在后面', sample: '已有内容 + 短语' },
+  { mode: 'prepend', label: '插入到开头', desc: '保留输入框已有内容，短语放到前面', sample: '短语 + 已有内容' },
+  { mode: 'replace', label: '替换已有内容', desc: '清空输入框后仅填入短语', sample: '仅短语' }
+]
+
+/** 渲染层预览用的占位符替换（与主进程 applyNamingTemplate 规则一致） */
+function previewNaming(tpl: string, filename = '黑豆视频.zip'): string {
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  const now = new Date()
+  const map: Record<string, string> = {
+    filename: filename.replace(/\.[^.]+$/, ''),
+    ext: filename.match(/\.([^.]+)$/)?.[1] ?? '',
+    date: `${now.getMonth() + 1}-${now.getDate()}`,
+    MMDD: `${pad(now.getMonth() + 1)}${pad(now.getDate())}`,
+    time: `${pad(now.getHours())}:${pad(now.getMinutes())}`
+  }
+  return tpl.replace(/\{(\w+)\}/g, (m, k: string) => map[k] ?? m)
 }
 
 function Avatar({ name, color, size = 26 }: { name: string; color: string; size?: number }) {
@@ -116,9 +166,223 @@ const initW = (key: string, fallback: number, min: number, max: number): number 
   return Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback
 }
 
+/** 设置面板内容：渲染在独立设置窗口（#settings hash 路由），左侧分类 tab，右侧设置内容 */
+function SettingsContent({ onClose }: { onClose: () => void }) {
+  const api = window.api
+  const [tab, setTab] = useState<'naming' | 'phrase' | 'about'>('naming')
+  const [naming, setNaming] = useState<NamingSettings | null>(null)
+  const [phrase, setPhrase] = useState<PhraseSettings | null>(null)
+  const [version, setVersion] = useState('')
+  const [savedTip, setSavedTip] = useState(false)
+  const tipTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    void api.getSettings().then((s) => {
+      setNaming({ mode: s.naming.mode, custom: s.naming.custom })
+      setPhrase(s.phrase ?? { mode: 'append', autoSend: false })
+      setVersion(s.version ?? '')
+    })
+    return () => {
+      if (tipTimer.current) clearTimeout(tipTimer.current)
+    }
+  }, [api])
+
+  // 独立窗口：Esc 关闭
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+
+  const flashSaved = (): void => {
+    setSavedTip(true)
+    if (tipTimer.current) clearTimeout(tipTimer.current)
+    tipTimer.current = setTimeout(() => setSavedTip(false), 1600)
+  }
+
+  const save = (next: NamingSettings): void => {
+    setNaming(next)
+    void api.setNaming(next).then(flashSaved)
+  }
+
+  const savePhrase = (next: PhraseSettings): void => {
+    setPhrase(next)
+    void api.setPhraseSettings(next).then(flashSaved)
+  }
+
+  if (!naming || !phrase) return null
+
+  const tpl =
+    naming.mode === 'custom'
+      ? naming.custom || '{filename}'
+      : (NAMING_PRESETS.find((p) => p.mode === naming.mode)?.tpl ?? '{filename}')
+
+  return (
+    <div className="settings-frame">
+      <header className="settings-head">
+        <span className="settings-title">设置</span>
+          {savedTip && <span className="settings-saved">已自动保存</span>}
+          <button className="settings-close" onClick={onClose} title="关闭">
+            ×
+          </button>
+        </header>
+        <div className="settings-body">
+          <nav className="settings-side">
+            <button className={tab === 'naming' ? 'on' : ''} onClick={() => setTab('naming')}>
+              同步文件
+            </button>
+            <button className={tab === 'phrase' ? 'on' : ''} onClick={() => setTab('phrase')}>
+              快捷短语
+            </button>
+            <button className={tab === 'about' ? 'on' : ''} onClick={() => setTab('about')}>
+              关于
+            </button>
+          </nav>
+          <section className="settings-main">
+            {tab === 'naming' && (
+              <>
+                <p className="settings-desc">
+                  同步文件到新对话 / 新任务时，按以下规则把文件名解析成对话命名，写入提示词。
+                </p>
+                <div className="settings-opts">
+                  {NAMING_PRESETS.map((p) => (
+                    <label key={p.mode} className={`settings-opt ${naming.mode === p.mode ? 'on' : ''}`}>
+                      <input
+                        type="radio"
+                        name="naming-mode"
+                        checked={naming.mode === p.mode}
+                        onChange={() => save({ ...naming, mode: p.mode })}
+                      />
+                      <span className="opt-main">
+                        <span className="opt-label">{p.label}</span>
+                        <span className="opt-desc">{p.desc}</span>
+                      </span>
+                      <code className="opt-tpl">{p.tpl}</code>
+                    </label>
+                  ))}
+                  <label className={`settings-opt custom ${naming.mode === 'custom' ? 'on' : ''}`}>
+                    <input
+                      type="radio"
+                      name="naming-mode"
+                      checked={naming.mode === 'custom'}
+                      onChange={() => save({ ...naming, mode: 'custom' })}
+                    />
+                    <span className="opt-main">
+                      <span className="opt-label">自定义模板</span>
+                      <span className="opt-desc">支持占位符，见下方说明</span>
+                    </span>
+                  </label>
+                  {naming.mode === 'custom' && (
+                    <input
+                      className="settings-input"
+                      autoFocus
+                      placeholder="例如：生成{filename}-{MMDD}"
+                      value={naming.custom}
+                      onChange={(e) => setNaming({ ...naming, custom: e.target.value })}
+                      onBlur={() => save(naming)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+                      }}
+                    />
+                  )}
+                </div>
+                <div className="settings-hint">
+                  占位符：<code>{'{filename}'}</code> 文件名（去扩展名）、<code>{'{ext}'}</code>{' '}
+                  扩展名、<code>{'{date}'}</code> 日期、<code>{'{MMDD}'}</code> 月日、
+                  <code>{'{time}'}</code> 时间
+                </div>
+                <div className="settings-preview">
+                  示例：黑豆视频.zip → <b>{previewNaming(tpl) || '（空）'}</b>
+                </div>
+                <div className="settings-foot">
+                  <button
+                    className="settings-reset"
+                    onClick={() => save({ mode: 'filename', custom: '' })}
+                  >
+                    恢复默认
+                  </button>
+                </div>
+              </>
+            )}
+            {tab === 'phrase' && (
+              <>
+                <p className="settings-desc">
+                  在素材面板点击短语时，按以下规则把短语填入当前账号豆包页面的输入框。
+                </p>
+                <div className="settings-group">写入位置</div>
+                <div className="settings-opts">
+                  {PHRASE_MODE_OPTIONS.map((p) => (
+                    <label key={p.mode} className={`settings-opt ${phrase.mode === p.mode ? 'on' : ''}`}>
+                      <input
+                        type="radio"
+                        name="phrase-mode"
+                        checked={phrase.mode === p.mode}
+                        onChange={() => savePhrase({ ...phrase, mode: p.mode })}
+                      />
+                      <span className="opt-main">
+                        <span className="opt-label">{p.label}</span>
+                        <span className="opt-desc">{p.desc}</span>
+                      </span>
+                      <code className="opt-tpl">{p.sample}</code>
+                    </label>
+                  ))}
+                </div>
+                <div className="settings-group">发送行为</div>
+                <label className={`settings-opt ${phrase.autoSend ? 'on' : ''}`}>
+                  <input
+                    type="checkbox"
+                    checked={phrase.autoSend}
+                    onChange={(e) => savePhrase({ ...phrase, autoSend: e.target.checked })}
+                  />
+                  <span className="opt-main">
+                    <span className="opt-label">填入后自动发送</span>
+                    <span className="opt-desc">
+                      填入成功后模拟回车发送消息；未能确认发送成功时会在短语面板提示
+                    </span>
+                  </span>
+                </label>
+                <div className="settings-hint">
+                  示例：输入框已有 <code>画一只猫</code>，短语为 <code>赛博朋克风格</code> ——
+                  追加 → <b>画一只猫赛博朋克风格</b>、前置 → <b>赛博朋克风格画一只猫</b>、
+                  替换 → <b>赛博朋克风格</b>
+                </div>
+                <div className="settings-foot">
+                  <button
+                    className="settings-reset"
+                    onClick={() => savePhrase({ mode: 'append', autoSend: false })}
+                  >
+                    恢复默认
+                  </button>
+                </div>
+              </>
+            )}
+            {tab === 'about' && (
+              <div className="settings-about">
+                <div className="about-name">豆包多开管理器</div>
+                <div className="about-ver">版本 {version || '—'}</div>
+                <p>多账号豆包桌面端管理工具：账号多开、文件同步、素材与产物面板。</p>
+              </div>
+            )}
+          </section>
+        </div>
+    </div>
+  )
+}
+
 export default function App() {
   const api = window.api
   const isMac = api.platform === 'darwin'
+
+  // 独立设置窗口：同一渲染入口按 hash 路由只渲染设置面板（该窗口内 hash 恒定，前置 return 稳定）
+  if (location.hash === '#settings') {
+    return (
+      <div className="app app-settings">
+        <SettingsContent onClose={() => void api.closeSettings()} />
+      </div>
+    )
+  }
 
   const [accounts, setAccounts] = useState<Account[]>([])
   const [tabs, setTabs] = useState<TabInfo['tabs']>([])
@@ -445,7 +709,12 @@ export default function App() {
     if (!activeId || phraseEditId) return
     const res = await api.insertPhrase(activeId, p.text)
     if (res.status === 'ok') {
-      setPhraseMsg(null)
+      // 开启自动发送时给出明确反馈：确认成功 / 未确认（页面可能未响应回车）
+      if (res.autoSend) {
+        showPhraseMsg(res.sent ? '已填入并发送' : '已填入，自动发送未确认，请检查输入框')
+      } else {
+        setPhraseMsg(null)
+      }
       return
     }
     showPhraseMsg(
@@ -600,6 +869,18 @@ export default function App() {
           <svg width="13" height="13" viewBox="0 0 14 14" fill="none">
             <rect x="1" y="1" width="12" height="12" rx="2" stroke="currentColor" strokeWidth="1.2" />
             <path d="M9 1v12" stroke="currentColor" strokeWidth="1.2" />
+          </svg>
+        </button>
+        <button className="panel-toggle" title="设置" onClick={() => void api.openSettings()}>
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none">
+            <circle cx="12" cy="12" r="3" stroke="currentColor" strokeWidth="2" />
+            <path
+              d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
           </svg>
         </button>
         {!isMac && (

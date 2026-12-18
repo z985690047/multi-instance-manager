@@ -62,6 +62,35 @@ export interface PhraseInsertResult {
   error?: string
   before?: number
   after?: number
+  /** 本次是否执行了自动发送（来自设置） */
+  autoSend?: boolean
+  /** 自动发送是否确认成功（以输入框被清空为判定） */
+  sent?: boolean
+}
+
+export type NamingMode = 'filename' | 'prefix' | 'dated' | 'custom'
+
+export interface NamingSettings {
+  mode: NamingMode
+  /** mode=custom 时的自定义模板，占位符形如 {filename} */
+  custom: string
+}
+
+/** 短语写入输入框的位置：append 末尾 / prepend 开头 / replace 清空后写入 */
+export type PhraseInsertMode = 'append' | 'prepend' | 'replace'
+
+/** 快捷短语填入豆包输入框的规则 */
+export interface PhraseSettings {
+  mode: PhraseInsertMode
+  /** 填入成功后模拟回车自动发送 */
+  autoSend: boolean
+}
+
+export interface AppSettings {
+  naming: NamingSettings
+  phrase: PhraseSettings
+  /** 应用版本（settings:get 附带，供「关于」展示） */
+  version?: string
 }
 
 export interface Api {
@@ -90,6 +119,13 @@ export interface Api {
   updatePhrase(id: string, text: string): Promise<Phrase | null>
   deletePhrase(id: string): Promise<void>
   insertPhrase(accountId: string, text: string): Promise<PhraseInsertResult>
+  getSettings(): Promise<AppSettings>
+  setNaming(naming: NamingSettings): Promise<AppSettings>
+  setPhraseSettings(phrase: PhraseSettings): Promise<AppSettings>
+  /** 主窗口里打开独立设置窗口 */
+  openSettings(): Promise<void>
+  /** 设置窗口内关闭自己 */
+  closeSettings(): Promise<void>
   setBounds(r: { x: number; y: number; width: number; height: number }): void
   revealDownload(savePath: string): void
   winControl(action: 'min' | 'max' | 'close'): void
