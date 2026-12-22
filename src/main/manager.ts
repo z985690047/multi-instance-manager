@@ -1,4 +1,6 @@
-import { app, BrowserWindow, session, WebContentsView, type Session } from 'electron'
+import { app, BrowserWindow, WebContentsView, type Session } from 'electron'
+import { doubaoSession } from './ua'
+import { ensureFpPreload, fpPreloadArgs } from './fp'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { AccountStore, Account } from './store'
@@ -68,7 +70,7 @@ export class ViewManager {
   }
 
   private sessionFor(id: string): Session {
-    return session.fromPartition(`persist:doubao_${id}`)
+    return doubaoSession(id)
   }
 
   async destroySessionData(id: string): Promise<void> {

@@ -1,4 +1,5 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, protocol, session, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, protocol, shell } from 'electron'
+import { doubaoSession } from './ua'
 import { appendFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { AccountStore, PhraseStore, SettingsStore, type Account } from './store'
@@ -440,7 +441,7 @@ if (!gotLock) {
           )
           return res
         }
-        const ses = session.fromPartition(`persist:doubao_${item.accountId}`)
+        const ses = doubaoSession(item.accountId)
         const headers: Record<string, string> = {}
         const res = await ses.fetch(item.url, { headers })
         status = res.status

@@ -1,4 +1,5 @@
-import { app, session, type Session, type WebContents } from 'electron'
+import { app, type Session, type WebContents } from 'electron'
+import { doubaoSession } from './ua'
 import fs from 'node:fs'
 import { createReadStream, createWriteStream } from 'node:fs'
 import { createDecipheriv, createHash } from 'node:crypto'
@@ -995,7 +996,7 @@ export class ArtifactManager {
       return
     }
     this.fallbackProbed.add(url)
-    const ses = session.fromPartition(`persist:doubao_${accountId}`)
+    const ses = doubaoSession(accountId)
     const t0 = Date.now()
     try {
       const ctrl = new AbortController()
@@ -1420,7 +1421,7 @@ export class ArtifactManager {
 
   /** 取视频源：无水印优先（Range: bytes=0-，6s 无响应就断开换连接重试），失败回退水印地址 */
   private async openVideoSource(item: ArtifactItem): Promise<{ res: Response; label: string }> {
-    const ses = session.fromPartition(`persist:doubao_${item.accountId}`)
+    const ses = doubaoSession(item.accountId)
     // 诊断：产物条目当前到底有哪些字段（vid/nodeId/url 全靠它判断）
     const dumped = JSON.stringify(briefItem(item))
     console.log(`[playurl] item ${item.id} 字段 ${dumped}`)
@@ -2053,7 +2054,7 @@ export class ArtifactManager {
       })
     }
     const HEAD = 2 * 1024 * 1024
-    const ses = session.fromPartition(`persist:doubao_${item.accountId}`)
+    const ses = doubaoSession(item.accountId)
     const res = await ses.fetch(item.url, { headers: { range: `bytes=0-${HEAD - 1}` } })
     if (!res.ok || !res.body) return new Response(`thumb HTTP ${res.status}`, { status: 502 })
     const upstream = Readable.fromWeb(
@@ -2291,7 +2292,7 @@ export class ArtifactManager {
   private async streamToFile(item: ArtifactItem, name: string): Promise<void> {
     const t0 = Date.now()
     const state = { filename: name, savePath: this.uniquePath(name), received: 0, total: 0 }
-    const ses = session.fromPartition(`persist:doubao_${item.accountId}`)
+    const ses = doubaoSession(item.accountId)
     try {
       let started = false
       for (let attempt = 0; attempt < 3; attempt++) {
@@ -2419,7 +2420,7 @@ export class ArtifactManager {
   private async fetchThumb(item: ArtifactItem): Promise<void> {
     try {
       const src = item.thumbSrc ?? item.url
-      const ses = session.fromPartition(`persist:doubao_${item.accountId}`)
+      const ses = doubaoSession(item.accountId)
       const res = await ses.fetch(src, { signal: AbortSignal.timeout(15_000) })
       if (!res.ok) return
       const buf = Buffer.from(await res.arrayBuffer())
