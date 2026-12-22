@@ -1,4 +1,5 @@
-import { app, net, session, type WebContents } from 'electron'
+import { app, net, type WebContents } from 'electron'
+import { doubaoSession } from './ua'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
@@ -35,8 +36,8 @@ const OVERALL_TIMEOUT = 10 * 60_000
 /** 注入成功后保留临时文件的时长：Chromium 在上传读取时才打开文件，不能立即删除 */
 const KEEP_MS = 15 * 60_000
 const MAX_REDIRECTS = 5
-/** zip 解压：最多保留的文件数 */
-const MAX_ZIP_FILES = 30
+/** zip 解压：最多保留的文件数（多目录 zip 每目录约 7 个文件，7+ 目录需要 50+） */
+const MAX_ZIP_FILES = 100
 /** zip 解压：解压后总大小上限，防止压缩炸弹 */
 const MAX_ZIP_BYTES = 200 * 1024 * 1024
 /** .txt 按文本注入时的字符上限，超出直接截断 */
@@ -263,6 +264,16 @@ function safeZipName(raw: string): string | null {
   const base = raw.split(/[\\/]/).filter(Boolean).pop() ?? ''
   if (!base || base.startsWith('.') || raw.startsWith('__MACOSX/')) return null
   return sanitizeName(base)
+}
+
+/** zip 条目的根目录名：`dirA/x.mp4` -> 'dirA'；根下散落文件 / __MACOSX / 隐藏目录返回 null */
+function zipRootDir(raw: string): string | null {
+  if (raw.startsWith('__MACOSX/')) return null
+  const parts = raw.split(/[\\/]/).filter(Boolean)
+  if (parts.length < 2) return null
+  const first = parts[0]
+  if (!first || first.startsWith('.') || first.startsWith('__MACOSX')) return null
+  return first
 }
 
 /** 扩展名 -> MIME，用于解压后的文件注入 */
@@ -660,6 +671,19 @@ interface DownloadedFile {
   size: number
 }
 
+/** zip 内按根目录分组的文件集合（多目录 -> 多对话用） */
+interface ZipGroup {
+  dir: string
+  files: DownloadedFile[]
+}
+
+interface ZipExtraction {
+  /** 全部解压文件（拍平视图，单目录压缩包沿用） */
+  files: DownloadedFile[]
+  /** 按根目录分组；根下散落文件不进组（多对话模式下按需求忽略） */
+  groups: ZipGroup[]
+}
+
 interface Job {
   ac: AbortController
   cancelled: boolean
@@ -797,6 +821,15 @@ const DUMP_BUTTONS = `(() => {
   return out;
 })()`
 
+/** 附件区上传状态：busy 表示仍在上传（loading/进度/spin 特征），count 为附件卡数量 */
+const ATTACHMENT_UPLOAD_STATE = `(() => {
+  const area = document.querySelector('[data-testid="attachment_area"]');
+  if (!area) return { busy: false, count: 0 };
+  const busy = area.querySelectorAll('[class*="loading"], [class*="uploading"], [class*="progress"], .animate-spin').length > 0;
+  const count = area.querySelectorAll('[data-testid="attachment_file_item"], [data-testid="attachment-video-card"], [data-testid="attachment-image-card"], [data-testid="attachment-file-card"]').length;
+  return { busy: !!busy, count };
+})()`
+
 /** 侧栏「新对话」入口：class 含 nav-link-，文案「新对话」（快捷键 ⇧⌘K） */
 const FIND_NEW_CHAT = `(() => {
   const target = '新对话';
@@ -900,7 +933,8 @@ export class AttachmentManager {
     wc: WebContents,
     jobId: string,
     accountId: string,
-    signal: AbortSignal
+    signal: AbortSignal,
+    opts?: { keepDraft?: boolean }
   ): Promise<void> {
     const evalState = async (): Promise<NewTaskState | null> => {
       try {
@@ -933,9 +967,14 @@ export class AttachmentManager {
       this.dlog(jobId, accountId, '[new-task] current page has draft text')
     }
     // 新任务页上有未发送内容时，点击切换会丢失草稿，直接报错；
-    // 已有对话页里的附件属于会话历史，不能据此阻止另开新任务
+    // 已有对话页里的附件属于会话历史，不能据此阻止另开新任务；
+    // keepDraft（多对话推进）时输入区有草稿正是流程预期（切换时豆包会保存为新对话草稿）
     if (state && (state.hasText || (state.hasAttachment && state.pathIsNew))) {
-      throw new Error('未能切换到新工作任务：当前对话有未发送内容，请先发送或清空后再同步')
+      if (opts?.keepDraft) {
+        this.dlog(jobId, accountId, '[new-task] keepDraft mode: proceeding with draft content')
+      } else {
+        throw new Error('未能切换到新工作任务：当前对话有未发送内容，请先发送或清空后再同步')
+      }
     }
 
     let lastState: NewTaskState | null = state
@@ -993,8 +1032,14 @@ export class AttachmentManager {
         return false
       }
     }
-    if ((await triggerShortcut()) && (await waitReady(SHORTCUT_TIMEOUT, 'shortcut'))) return
-    this.dlog(jobId, accountId, '[new-task] shortcut unavailable or no effect, fallback to click')
+    // keepDraft（多对话推进）不走快捷键：严格按已验证的「点新工作任务」按钮流程执行
+    if (opts?.keepDraft) {
+      this.dlog(jobId, accountId, '[new-task] keepDraft mode: skip shortcut, click button directly')
+    } else if ((await triggerShortcut()) && (await waitReady(SHORTCUT_TIMEOUT, 'shortcut'))) {
+      return
+    } else {
+      this.dlog(jobId, accountId, '[new-task] shortcut unavailable or no effect, fallback to click')
+    }
 
     let candidates: NewTaskCandidate[] = []
     try {
@@ -1099,7 +1144,8 @@ export class AttachmentManager {
     wc: WebContents,
     jobId: string,
     accountId: string,
-    signal: AbortSignal
+    signal: AbortSignal,
+    opts?: { keepDraft?: boolean }
   ): Promise<void> {
     const evalState = async (): Promise<NewTaskState | null> => {
       try {
@@ -1116,13 +1162,23 @@ export class AttachmentManager {
     const isChatReady = (s: NewTaskState): boolean =>
       s.editorReady && s.pathIsNew && !isWorkTaskComposer(s)
     if (state && isChatReady(state)) {
+      if (opts?.keepDraft) {
+        // 多对话推进中不应处于普通新对话页：说明上一步「新工作任务」没生效，
+        // 继续注入会把下一组内容追加进同一输入框，直接中止保护已保存的草稿
+        throw new Error('多对话推进异常：点击「新工作任务」后页面仍是普通新对话，已停止')
+      }
       this.dlog(jobId, accountId, '[new-chat] already on new chat page in chat mode, skip click')
       return
     }
-    // 当前页有未发送内容时点击「新对话」会丢失，直接报错（与切换新工作任务一致）
+    // 当前页有未发送内容时点击「新对话」会丢失，直接报错（与切换新工作任务一致）；
+    // keepDraft 时任务页输入区应为空，若有内容说明异常，放行交给后续就绪判定
     if (state && (state.hasText || (state.hasAttachment && state.pathIsNew))) {
-      this.dlog(jobId, accountId, '[new-chat] current page has unsent content')
-      throw new Error('未能切换到新对话：当前对话有未发送内容，请先发送或清空后再同步')
+      if (opts?.keepDraft) {
+        this.dlog(jobId, accountId, '[new-chat] keepDraft mode: proceeding despite unsent content')
+      } else {
+        this.dlog(jobId, accountId, '[new-chat] current page has unsent content')
+        throw new Error('未能切换到新对话：当前对话有未发送内容，请先发送或清空后再同步')
+      }
     }
 
     let lastState: NewTaskState | null = state
@@ -1185,8 +1241,14 @@ export class AttachmentManager {
         return false
       }
     }
-    if ((await triggerShortcut()) && (await waitReady(SHORTCUT_TIMEOUT, 'shortcut'))) return
-    this.dlog(jobId, accountId, '[new-chat] shortcut unavailable or no effect, fallback to click')
+    // keepDraft（多对话推进）不走快捷键：严格按已验证的「点新对话」按钮流程执行
+    if (opts?.keepDraft) {
+      this.dlog(jobId, accountId, '[new-chat] keepDraft mode: skip shortcut, click button directly')
+    } else if ((await triggerShortcut()) && (await waitReady(SHORTCUT_TIMEOUT, 'shortcut'))) {
+      return
+    } else {
+      this.dlog(jobId, accountId, '[new-chat] shortcut unavailable or no effect, fallback to click')
+    }
 
     let candidates: NewTaskCandidate[] = []
     try {
@@ -1280,8 +1342,52 @@ export class AttachmentManager {
   }
 
   /**
+   * 等待附件区上传稳定：无 loading/进度特征且附件卡数量连续两次采样一致。
+   * 多对话推进时在切换前调用，确保草稿保存时附件已传完；超时放行不阻塞主流程。
+   */
+  private async waitUploadSettled(
+    wc: WebContents,
+    jobId: string,
+    accountId: string,
+    signal: AbortSignal,
+    timeoutMs = 90_000
+  ): Promise<void> {
+    const deadline = Date.now() + timeoutMs
+    let lastCount = -1
+    let stable = 0
+    while (Date.now() < deadline) {
+      if (signal.aborted) throw new Error('已取消')
+      if (wc.isDestroyed()) throw new Error('账号页面已关闭')
+      await delay(500)
+      let s: { busy: boolean; count: number } | null = null
+      try {
+        s = (await wc.executeJavaScript(ATTACHMENT_UPLOAD_STATE, false)) as {
+          busy: boolean
+          count: number
+        }
+      } catch {
+        s = null
+      }
+      if (!s) continue
+      if (!s.busy && s.count > 0 && s.count === lastCount) {
+        stable++
+        if (stable >= 2) {
+          this.dlog(jobId, accountId, `[upload] settled count=${s.count}`)
+          return
+        }
+      } else {
+        stable = 0
+      }
+      lastCount = s.count
+    }
+    this.dlog(jobId, accountId, `[upload] settle wait timeout (${timeoutMs}ms), proceeding`)
+  }
+
+  /**
    * 完整流程：校验链接 ->（按目标打开新对话/新工作任务）-> 流式下载到临时文件 -> 注入当前可见的对话页输入框。
    * target=chat 时另开一个新对话；target=task 时切到新工作任务。
+   * 新对话模式下若 zip 内含多个根目录，按目录拆成多个新对话草稿：
+   * 每组注入后走「点新工作任务（保存草稿）→ 点新对话」，最后一组留在输入框。
    * 只接受当前激活账号的可见视图，不使用隐藏临时视图。
    */
   async attachFromUrl(
@@ -1326,6 +1432,7 @@ export class AttachmentManager {
     const timer = setTimeout(() => ac.abort(), OVERALL_TIMEOUT)
 
     let downloaded: DownloadedFile | null = null
+    let extractedFiles: DownloadedFile[] = []
     try {
       // 顺序要求：先准备好目标输入区，再下载，最后注入
       if (target === 'task') {
@@ -1364,22 +1471,74 @@ export class AttachmentManager {
       const chat = target === 'chat'
       const convoName = this.resolveName(downloaded.filename)
       if (chat && isZipName(downloaded.filename, downloaded.mime)) {
-        const extracted = await this.extractZip(downloaded.path, accountId, jobId)
-        const texts: string[] = []
-        const attachFiles: DownloadedFile[] = []
-        for (const f of extracted) {
-          if (isTextName(f.filename)) {
-            texts.push(await readTextContent(f.path))
-            await fsp.unlink(f.path).catch(() => {})
-          } else {
-            attachFiles.push(f)
+        const extraction = await this.extractZip(downloaded.path, accountId, jobId)
+        extractedFiles = extraction.files
+        if (extraction.groups.length >= 2) {
+          // 多目录压缩包：每个根目录对应一个新对话草稿。
+          // 豆包保留草稿的唯一方式：输入区有内容时点「新工作任务」（保存草稿）再点「新对话」。
+          const groups = extraction.groups
+          this.dlog(
+            jobId,
+            accountId,
+            `[zip] multi-dir mode: ${groups.length} dirs -> ${groups.length} conversations`
+          )
+          for (let i = 0; i < groups.length; i++) {
+            const g = groups[i]
+            this.push('attach:event', {
+              id: jobId,
+              accountId,
+              status: 'injecting',
+              filename: `${g.dir} (${i + 1}/${groups.length})`
+            } satisfies AttachEvent)
+            const texts: string[] = []
+            const attachFiles: DownloadedFile[] = []
+            for (const f of g.files) {
+              if (isTextName(f.filename)) {
+                texts.push(await readTextContent(f.path))
+                await fsp.unlink(f.path).catch(() => {})
+              } else {
+                attachFiles.push(f)
+              }
+            }
+            // 对话命名按需求用目录名本身
+            const dirName = g.dir.replace(/[\r\n]/g, '').trim().slice(0, 60) || convoName
+            if (i > 0) await delay(500)
+            if (texts.length)
+              await this.injectText(wc, texts.join('\n\n'), dirName, 'chat', jobId, accountId)
+            if (attachFiles.length) await this.inject(wc, attachFiles, jobId, accountId)
+            for (const f of attachFiles) this.scheduleCleanup(f.path, wc, KEEP_MS)
+            if (i < groups.length - 1) {
+              // 切换保存草稿前：等附件传完 + 确认输入区确有内容，防止静默失败丢组
+              if (attachFiles.length) await this.waitUploadSettled(wc, jobId, accountId, ac.signal)
+              const st = (await wc.executeJavaScript(NEW_TASK_STATE, false)) as
+                | NewTaskState
+                | undefined
+              if (!st || (!st.hasText && !st.hasAttachment)) {
+                throw new Error(`目录「${g.dir}」内容未能注入（输入区为空），已停止后续对话创建`)
+              }
+              await this.enterNewTask(wc, jobId, accountId, ac.signal, { keepDraft: true })
+              await delay(1000) // 给豆包落盘草稿留缓冲
+              await this.enterNewChat(wc, jobId, accountId, ac.signal, { keepDraft: true })
+            }
           }
+        } else {
+          // 单目录 / 无目录：沿用拍平注入
+          const texts: string[] = []
+          const attachFiles: DownloadedFile[] = []
+          for (const f of extraction.files) {
+            if (isTextName(f.filename)) {
+              texts.push(await readTextContent(f.path))
+              await fsp.unlink(f.path).catch(() => {})
+            } else {
+              attachFiles.push(f)
+            }
+          }
+          if (!texts.length && !attachFiles.length) throw new Error('压缩包内没有可注入的文件')
+          if (texts.length)
+            await this.injectText(wc, texts.join('\n\n'), convoName, 'chat', jobId, accountId)
+          if (attachFiles.length) await this.inject(wc, attachFiles, jobId, accountId)
+          for (const f of attachFiles) this.scheduleCleanup(f.path, wc, KEEP_MS)
         }
-        if (!texts.length && !attachFiles.length) throw new Error('压缩包内没有可注入的文件')
-        if (texts.length)
-          await this.injectText(wc, texts.join('\n\n'), convoName, 'chat', jobId, accountId)
-        if (attachFiles.length) await this.inject(wc, attachFiles, jobId, accountId)
-        for (const f of attachFiles) this.scheduleCleanup(f.path, wc, KEEP_MS)
         this.scheduleCleanup(downloaded.path, wc, KEEP_MS)
       } else if (chat && isTextName(downloaded.filename)) {
         const text = await readTextContent(downloaded.path)
@@ -1406,6 +1565,7 @@ export class AttachmentManager {
           ? `下载超时（超过 ${Math.round(OVERALL_TIMEOUT / 60_000)} 分钟）`
           : errMsg(e)
       if (downloaded) {
+        for (const f of extractedFiles) this.scheduleCleanup(f.path, wc, 30 * 60_000)
         this.scheduleCleanup(downloaded.path, wc, 30 * 60_000)
         this.dlog(jobId, accountId, `FAILED: ${msg} (file kept: ${downloaded.path})`)
         return fail(`${msg}（文件已保留：${downloaded.path}）`, downloaded.path)
@@ -1442,7 +1602,7 @@ export class AttachmentManager {
     )
     void res.body?.cancel().catch(() => {})
     try {
-      const ses = session.fromPartition(`persist:doubao_${accountId}`)
+      const ses = doubaoSession(accountId)
       const retry = await ses.fetch(current.toString(), { signal, redirect: 'manual' })
       this.dlog(jobId, accountId, `[download] session retry -> ${retry.status}`)
       return retry
@@ -1575,18 +1735,20 @@ export class AttachmentManager {
     zipPath: string,
     accountId: string,
     jobId: string
-  ): Promise<DownloadedFile[]> {
+  ): Promise<ZipExtraction> {
     const buf = await fsp.readFile(zipPath)
     const entries = readZipEntries(buf)
     const baseDir = path.join(app.getPath('temp'), 'doubao-attach', accountId)
     await fsp.mkdir(baseDir, { recursive: true })
     const outDir = await fsp.mkdtemp(path.join(baseDir, 'zip-'))
     const out: DownloadedFile[] = []
+    const groups = new Map<string, DownloadedFile[]>()
     let total = 0
     for (const entry of entries) {
       if (entry.name.endsWith('/')) continue
       const name = safeZipName(entry.name)
       if (!name) continue
+      const root = zipRootDir(entry.name)
       if (out.length >= MAX_ZIP_FILES) {
         this.dlog(jobId, accountId, `[zip] 超过文件数上限 ${MAX_ZIP_FILES}，忽略剩余条目`)
         break
@@ -1609,19 +1771,28 @@ export class AttachmentManager {
       total += data.length
       const filePath = await uniqueFilePath(outDir, name)
       await fsp.writeFile(filePath, data)
-      out.push({
+      const file: DownloadedFile = {
         path: filePath,
         filename: path.basename(filePath),
         mime: mimeOfName(name),
         size: data.length
-      })
+      }
+      out.push(file)
+      if (root) {
+        const list = groups.get(root)
+        if (list) list.push(file)
+        else groups.set(root, [file])
+      }
     }
+    const groupList = [...groups].map(([dir, files]) => ({ dir, files }))
     this.dlog(
       jobId,
       accountId,
-      `[zip] extracted ${out.length}/${entries.length} files to ${outDir}, bytes=${total}`
+      `[zip] extracted ${out.length}/${entries.length} files to ${outDir}, bytes=${total}, rootDirs=${
+        groupList.map((g) => g.dir).join(',') || '-'
+      }`
     )
-    return out
+    return { files: out, groups: groupList }
   }
 
   /** 把纯文本写入当前输入框（不生成附件）；kind 决定开头一句用「图片」还是「文件」 */
