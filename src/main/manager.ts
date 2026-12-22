@@ -151,7 +151,9 @@ export class ViewManager {
     view = new WebContentsView({
       webPreferences: {
         session: ses,
-        contextIsolation: true
+        contextIsolation: true,
+        preload: ensureFpPreload(),
+        additionalArguments: fpPreloadArgs(id)
       }
     })
     this.views.set(id, view)
