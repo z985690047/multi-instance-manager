@@ -916,6 +916,8 @@ export class ArtifactManager {
     }
 
     const run = (async (): Promise<{ ok: boolean; detail: string }> => {
+      // 随机前置延迟：避免「下载请求一失败立刻回放」这种 0ms 机械节律被服务端识别
+      await new Promise((r) => setTimeout(r, 300 + Math.floor(Math.random() * 1200)))
       const ctrl = new AbortController()
       const timer = setTimeout(() => ctrl.abort(), 12_000)
       const t0 = Date.now()
