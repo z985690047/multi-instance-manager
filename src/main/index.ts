@@ -199,9 +199,10 @@ function registerIpc(): void {
   })
   ipcMain.handle('accounts:delete', async (_e, id: string) => {
     manager.closeTab(id)
-    await manager.destroySessionData(id)
+    // 先摘除账号让 UI 立即响应，分区数据（Cookie/缓存量大，清理可能秒级）放后台不阻塞
     store.remove(id)
     push('state:accounts', store.accounts)
+    void manager.destroySessionData(id).catch(() => {})
   })
   ipcMain.handle('accounts:open', (_e, id: string) => manager.open(id))
   ipcMain.handle('tabs:close', (_e, id: string) => manager.closeTab(id))
