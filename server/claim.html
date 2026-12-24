@@ -44,6 +44,12 @@
       <div class="muted">请立即复制并保存，一个码只能激活一台设备</div>
       <button class="btn" id="copyBtn">复制激活码</button>
     </div>
+    <div id="nameRow" style="display:none">
+      <input id="name" type="text" maxlength="32" placeholder="请输入你的姓名（用于登记）"
+             style="display:block; width:100%; padding:11px 12px; margin-top:20px;
+                    border:1px solid var(--line); border-radius:10px; font-size:15px; outline:none;
+                    text-align:center">
+    </div>
     <button class="btn" id="claimBtn" style="display:none">领取激活码</button>
     <div class="steps" id="steps" style="display:none">
       <b style="color:var(--text)">使用步骤</b>
@@ -84,6 +90,7 @@ function showResult(code) {
   $('code').textContent = code
   $('steps').style.display = 'block'
   $('claimBtn').style.display = 'none'
+  $('nameRow').style.display = 'none'
   $('state').textContent = ''
   $('copyBtn').onclick = () => copyText(code).then(() => toast('已复制'), () => toast('复制失败，请长按/全选手动复制'))
 }
@@ -103,17 +110,23 @@ async function init() {
     return
   }
   $('claimBtn').style.display = 'block'
+  $('nameRow').style.display = 'block'
   $('state').textContent = '批次 ' + batch.toUpperCase()
 }
 
 $('claimBtn').onclick = async () => {
+  const name = $('name').value.trim()
+  if (!name) {
+    $('error').textContent = '请先填写领取人姓名'
+    return
+  }
   $('claimBtn').disabled = true
   $('error').textContent = ''
   try {
     const res = await fetch('/api/claim', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ batch })
+      body: JSON.stringify({ batch, name })
     })
     const data = await res.json().catch(() => ({}))
     if (res.ok && data.ok) {

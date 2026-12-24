@@ -148,7 +148,7 @@ async function loadBatches() {
       </div>
       <div class="muted" style="margin-top:4px; word-break:break-all">${location.origin}/claim?batch=${b.batch}</div>
       <details style="margin-top:6px"><summary class="muted">领取明细</summary>
-        <div style="margin-top:6px">${b.records.map(r => `<div class="muted">${r.code} — ${r.claimed_at ? '已领取 ' + fmt(r.claimed_at) : '未领取'}${r.bound ? ' · 已激活 ' + (r.device_name || '') : ''}</div>`).join('') || '<span class="muted">暂无</span>'}</div>
+        <div style="margin-top:6px">${b.records.map(r => `<div class="muted">${r.code} — ${r.claimed_at ? '已领取 ' + fmt(r.claimed_at) + (r.claimed_by ? ' · 领取人 ' + r.claimed_by : '') : '未领取'}${r.bound ? ' · 已激活 ' + (r.device_name || '') : ''}</div>`).join('') || '<span class="muted">暂无</span>'}</div>
       </details>
     </div>`).join('') : '<div class="muted">暂无批次</div>'
 }

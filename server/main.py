@@ -238,7 +238,7 @@ def set_batch_open(batch: str, open: bool) -> None:
     _save(data)
 
 
-def claim_from_batch(batch: str) -> str:
+def claim_from_batch(batch: str, name: str = "") -> str:
     """从批次原子领取一个未领取的激活码（领取即占位，防并发撞码）。"""
     batch = (batch or "").strip().upper()
     with CLAIM_LOCK:
@@ -251,6 +251,7 @@ def claim_from_batch(batch: str) -> str:
         for code, rec in data["codes"].items():
             if rec.get("batch") == batch and not rec.get("claimed_at") and not rec.get("device_id"):
                 rec["claimed_at"] = int(time.time())
+                rec["claimed_by"] = (name or "").strip()[:32] or None
                 _save(data)
                 return code
         raise ActivationError("该批次已领完")
@@ -268,6 +269,7 @@ def batch_overview() -> list:
             records.append({
                 "code": code,
                 "claimed_at": rec.get("claimed_at"),
+                "claimed_by": rec.get("claimed_by"),
                 "bound": bool(rec.get("device_id")),
                 "device_name": rec.get("device_name"),
             })
@@ -425,11 +427,17 @@ def build_app():
         require_admin(request)
         return {"ok": True, "batches": batch_overview()}
 
+    class ClaimReq(BaseModel):
+        batch: str
+        name: str = ""
+
     @app.post("/api/claim")
-    def claim_api(batch: str = Body(..., embed=True)) -> dict:
+    def claim_api(req: ClaimReq) -> dict:
         """从批次领取激活码（原子占位，并发安全）。"""
+        if not req.name.strip():
+            raise HTTPException(400, "请填写领取人姓名")
         try:
-            code = claim_from_batch(batch)
+            code = claim_from_batch(req.batch, req.name)
         except ActivationError as e:
             msg = str(e)
             status = 404 if "无效" in msg else (403 if "关闭" in msg else 410)
