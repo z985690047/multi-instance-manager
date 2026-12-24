@@ -39,10 +39,27 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.invoke('settings:set-phrase', ps),
   openSettings: () => ipcRenderer.invoke('settings:open'),
   closeSettings: () => ipcRenderer.invoke('settings:close'),
+  openSync: () => ipcRenderer.invoke('sync:open'),
+  closeSync: () => ipcRenderer.invoke('sync:close'),
+  syncSubmit: (url: string, target: 'chat' | 'task') =>
+    ipcRenderer.invoke('sync:submit', { url, target }),
   setBounds: (r: { x: number; y: number; width: number; height: number }) =>
     ipcRenderer.send('view:bounds', r),
   revealDownload: (savePath: string) => ipcRenderer.send('download:reveal', savePath),
   winControl: (action: 'min' | 'max' | 'close') => ipcRenderer.send('win:control', action),
+  // 激活门禁
+  authStatus: () => ipcRenderer.invoke('auth:status'),
+  activate: (code: string) => ipcRenderer.invoke('auth:activate', { code }),
+  /** 启动在线校验结果推送：'unbound'（已解绑）| 'offline'（网络不可达） */
+  onVerifyResult: (cb: (r: 'unbound' | 'offline') => void) => {
+    const h = (_e: Electron.IpcRendererEvent, r: 'unbound' | 'offline'): void => cb(r)
+    ipcRenderer.on('auth:verify-result', h)
+    return () => ipcRenderer.removeListener('auth:verify-result', h)
+  },
+  /** 拉取启动在线校验结果（null=无） */
+  getVerifyResult: () => ipcRenderer.invoke('auth:verify-result'),
+  enterApp: () => ipcRenderer.send('auth:enter'),
+  quitAuth: () => ipcRenderer.send('auth:quit'),
   onAccounts: (cb: (data: unknown) => void): Unsubscribe => subscribe('state:accounts', cb),
   onTabs: (cb: (data: unknown) => void): Unsubscribe => subscribe('state:tabs', cb),
   onPresence: (cb: (data: unknown) => void): Unsubscribe => subscribe('state:presence', cb),

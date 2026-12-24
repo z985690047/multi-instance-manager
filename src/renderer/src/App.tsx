@@ -169,11 +169,12 @@ const initW = (key: string, fallback: number, min: number, max: number): number 
 /** 设置面板内容：渲染在独立设置窗口（#settings hash 路由），左侧分类 tab，右侧设置内容 */
 function SettingsContent({ onClose }: { onClose: () => void }) {
   const api = window.api
-  const [tab, setTab] = useState<'naming' | 'phrase' | 'about'>('naming')
+  const [tab, setTab] = useState<'naming' | 'phrase' | 'account' | 'about'>('naming')
   const [naming, setNaming] = useState<NamingSettings | null>(null)
   const [phrase, setPhrase] = useState<PhraseSettings | null>(null)
   const [version, setVersion] = useState('')
   const [savedTip, setSavedTip] = useState(false)
+  const [actCode, setActCode] = useState<string | null>(null)
   const tipTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(() => {
@@ -182,10 +183,12 @@ function SettingsContent({ onClose }: { onClose: () => void }) {
       setPhrase(s.phrase ?? { mode: 'append', autoSend: false })
       setVersion(s.version ?? '')
     })
+    void api.authStatus().then((s) => setActCode(s.activated ? s.code : null))
     return () => {
       if (tipTimer.current) clearTimeout(tipTimer.current)
     }
   }, [api])
+
 
   // 独立窗口：Esc 关闭
   useEffect(() => {
@@ -235,6 +238,9 @@ function SettingsContent({ onClose }: { onClose: () => void }) {
             </button>
             <button className={tab === 'phrase' ? 'on' : ''} onClick={() => setTab('phrase')}>
               快捷短语
+            </button>
+            <button className={tab === 'account' ? 'on' : ''} onClick={() => setTab('account')}>
+              账号
             </button>
             <button className={tab === 'about' ? 'on' : ''} onClick={() => setTab('about')}>
               关于
@@ -358,6 +364,15 @@ function SettingsContent({ onClose }: { onClose: () => void }) {
                 </div>
               </>
             )}
+            {tab === 'account' && (
+              <div className="settings-account">
+                <div className="account-avatar">{(actCode || '?').charAt(0)}</div>
+                <div className="account-info">
+                  <div className="account-name">{actCode || '未激活'}</div>
+                  <div className="account-state">{actCode ? '已激活 · 已绑定此设备' : '未激活'}</div>
+                </div>
+              </div>
+            )}
             {tab === 'about' && (
               <div className="settings-about">
                 <div className="about-name">豆包多开管理器</div>
@@ -371,15 +386,193 @@ function SettingsContent({ onClose }: { onClose: () => void }) {
   )
 }
 
+/** 同步文件面板内容：渲染在独立同步窗口（#sync hash 路由），框架样式复用设置窗口 */
+function SyncContent({ onClose }: { onClose: () => void }) {
+  const api = window.api
+  const [url, setUrl] = useState('')
+  const [target, setTarget] = useState<'chat' | 'task'>('chat')
+
+  // 独立窗口：Esc 关闭
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+
+  // 提交后立即关窗口，与旧表单行为一致：失败原因经 attach:event 推给主窗口 toast 展示
+  const submit = (): void => {
+    const u = url.trim()
+    if (!u) return
+    void api.syncSubmit(u, target)
+    onClose()
+  }
+
+  return (
+    <div className="settings-frame">
+      <header className="settings-head">
+        <span className="settings-title">同步文件</span>
+        <button className="settings-close" onClick={onClose} title="关闭">
+          ×
+        </button>
+      </header>
+      <form
+        className="sync-form"
+        onSubmit={(e) => {
+          e.preventDefault()
+          submit()
+        }}
+      >
+        <div className="sync-field">
+          <span className="sync-label">文件链接</span>
+          <input
+            autoFocus
+            placeholder="粘贴文件直链（http/https），回车同步"
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+          />
+        </div>
+        <div className="sync-field">
+          <span className="sync-label">同步目标</span>
+          <div className="sync-target" role="group" aria-label="同步目标">
+            <button
+              type="button"
+              className={target === 'chat' ? 'on' : ''}
+              title="新开一个对话并同步文件"
+              onClick={() => setTarget('chat')}
+            >
+              新对话
+            </button>
+            <button
+              type="button"
+              className={target === 'task' ? 'on' : ''}
+              title="同步到新工作任务"
+              onClick={() => setTarget('task')}
+            >
+              新任务
+            </button>
+          </div>
+        </div>
+        {target === 'chat' && (
+          <div className="sync-hint">zip 含多个根目录时，会按目录自动创建多个新对话；根目录下的散落文件忽略</div>
+        )}
+        <div className="sync-foot">
+          <button type="button" className="sync-cancel" onClick={onClose}>
+            取消
+          </button>
+          <button type="submit" className="sync-ok" disabled={!url.trim()}>
+            同步
+          </button>
+        </div>
+      </form>
+    </div>
+  )
+}
+
+/**
+ * 激活面板：渲染在独立激活窗口（#login hash 路由）。
+ * 两种进入场景：① 首次使用/重新激活：输入激活码绑定设备；② 已激活设备启动时
+ * 在此窗口后台联网核验绑定关系（严格在线校验），通过后自动进入主界面。
+ */
+function LoginContent() {
+  const api = window.api
+  const [code, setCode] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  // 启动在线校验结果：先拉取（防事件早于订阅丢失）再订阅后续推送
+  useEffect(() => {
+    void api.getVerifyResult().then((r) => {
+      if (r) setError(r === 'unbound' ? '该激活码已解绑或已绑定其他设备，请重新激活' : '无法连接激活服务器，请检查网络后重试')
+    })
+    return api.onVerifyResult((r) => {
+      setError(r === 'unbound' ? '该激活码已解绑或已绑定其他设备，请重新激活' : '无法连接激活服务器，请检查网络后重试')
+    })
+  }, [api])
+
+  const submit = async (): Promise<void> => {
+    if (busy) return
+    if (!code.trim()) {
+      setError('请输入激活码')
+      return
+    }
+    setBusy(true)
+    setError('')
+    try {
+      const r = await api.activate(code)
+      if (r.ok) {
+        // 回执主进程关闭激活窗、启动主应用；本窗口即将销毁，不再恢复按钮态
+        api.enterApp()
+        return
+      }
+      setError(r.error || '激活失败，请重试')
+    } catch {
+      setError('激活失败，请重试')
+    }
+    setBusy(false)
+  }
+
+  return (
+    <div className="settings-frame login-frame">
+      <header className="settings-head">
+        <span className="settings-title">激活</span>
+        <button className="settings-close" onClick={() => api.quitAuth()} title="退出程序">
+          ×
+        </button>
+      </header>
+      <form
+        className="login-form"
+        onSubmit={(e) => {
+          e.preventDefault()
+          void submit()
+        }}
+      >
+        <div className="login-brand">
+          <span className="login-logo">豆</span>
+          <div className="login-name">豆包多开管理器</div>
+          <div className="login-sub">激活后开始使用</div>
+        </div>
+        <div className="login-field">
+          <input
+            autoFocus
+            placeholder="XXXX-XXXX-XXXX-XXXX"
+            value={code}
+            onChange={(e) => setCode(e.target.value.toUpperCase())}
+          />
+        </div>
+        {error && <div className="login-error">{error}</div>}
+        <button type="submit" className="login-ok" disabled={busy || !code.trim()}>
+          {busy ? '激活中…' : '激活'}
+        </button>
+      </form>
+    </div>
+  )
+}
+
 export default function App() {
   const api = window.api
   const isMac = api.platform === 'darwin'
 
-  // 独立设置窗口：同一渲染入口按 hash 路由只渲染设置面板（该窗口内 hash 恒定，前置 return 稳定）
+  // 独立窗口：同一渲染入口按 hash 路由只渲染对应面板（该窗口内 hash 恒定，前置 return 稳定）
+  if (location.hash === '#login') {
+    return (
+      <div className="app app-settings">
+        <LoginContent />
+      </div>
+    )
+  }
   if (location.hash === '#settings') {
     return (
       <div className="app app-settings">
         <SettingsContent onClose={() => void api.closeSettings()} />
+      </div>
+    )
+  }
+  if (location.hash === '#sync') {
+    return (
+      <div className="app app-settings">
+        <SyncContent onClose={() => void api.closeSync()} />
       </div>
     )
   }
@@ -396,9 +589,6 @@ export default function App() {
   const [downloads, setDownloads] = useState<DownloadEvent[]>([])
   const [artToasts, setArtToasts] = useState<ArtifactItem[]>([])
   const [attaches, setAttaches] = useState<AttachEvent[]>([])
-  const [syncOpen, setSyncOpen] = useState(false)
-  const [syncUrl, setSyncUrl] = useState('')
-  const [syncTarget, setSyncTarget] = useState<'chat' | 'task'>('chat')
   const [phrases, setPhrases] = useState<Phrase[]>([])
   const [phraseText, setPhraseText] = useState('')
   const [phraseEditId, setPhraseEditId] = useState<string | null>(null)
@@ -647,15 +837,6 @@ export default function App() {
     return sameDay ? hm : `${p(d.getMonth() + 1)}-${p(d.getDate())} ${hm}`
   }
 
-  const submitSync = async (): Promise<void> => {
-    const url = syncUrl.trim()
-    if (!url || !activeId) return
-    const accountId = activeId
-    setSyncOpen(false)
-    setSyncUrl('')
-    await api.attachFromUrl(accountId, url, syncTarget)
-  }
-
   const handleAdd = async (): Promise<void> => {
     if (!newName.trim()) {
       setAdding(false)
@@ -780,77 +961,22 @@ export default function App() {
             </div>
           ))}
         </div>
-        {syncOpen && (
-          <form
-            className="sync-form"
-            onSubmit={(e) => {
-              e.preventDefault()
-              void submitSync()
-            }}
-          >
-            <div className="sync-target" role="group" aria-label="同步目标">
-              <button
-                type="button"
-                className={syncTarget === 'chat' ? 'on' : ''}
-                title="新开一个对话并同步文件"
-                onClick={() => setSyncTarget('chat')}
-              >
-                新对话
-              </button>
-              <button
-                type="button"
-                className={syncTarget === 'task' ? 'on' : ''}
-                title="同步到新工作任务"
-                onClick={() => setSyncTarget('task')}
-              >
-                新任务
-              </button>
-            </div>
-            <input
-              autoFocus
-              placeholder="粘贴文件直链（http/https），回车同步"
-              value={syncUrl}
-              onChange={(e) => setSyncUrl(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') {
-                  setSyncOpen(false)
-                  setSyncUrl('')
-                }
-              }}
-            />
-            <button type="submit" className="sync-ok" disabled={!syncUrl.trim() || !activeId}>
-              同步
-            </button>
-            <button
-              type="button"
-              className="sync-cancel"
-              onClick={() => {
-                setSyncOpen(false)
-                setSyncUrl('')
-              }}
-            >
-              取消
-            </button>
-          </form>
-        )}
-        {!syncOpen && (
-          <button
-            className={`sync-btn ${syncJob ? 'active' : ''}`}
-            disabled={!activeId || !!syncJob}
-            title={activeId ? '把公网文件链接同步到新对话或新工作任务' : '请先打开账号'}
-            onClick={() => setSyncOpen(true)}
-          >
-            {syncJob ? (
-              <span className="sync-spinner" />
-            ) : (
-              <svg width="13" height="13" viewBox="0 0 14 14" fill="none">
-                <path d="M7 1.5v7m0 0L4.4 5.9M7 8.5l2.6-2.6" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
-                <path d="M2.2 9.2v1.4a1.4 1.4 0 001.4 1.4h6.8a1.4 1.4 0 001.4-1.4V9.2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
-              </svg>
-            )}
-            {syncLabel}
-          </button>
-        )}
+        <button
+          className={`sync-btn ${syncJob ? 'active' : ''}`}
+          disabled={!activeId || !!syncJob}
+          title={activeId ? '把公网文件链接同步到新对话或新工作任务' : '请先打开账号'}
+          onClick={() => void api.openSync()}
+        >
+          {syncJob ? (
+            <span className="sync-spinner" />
+          ) : (
+            <svg width="13" height="13" viewBox="0 0 14 14" fill="none">
+              <path d="M7 1.5v7m0 0L4.4 5.9M7 8.5l2.6-2.6" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M2.2 9.2v1.4a1.4 1.4 0 001.4 1.4h6.8a1.4 1.4 0 001.4-1.4V9.2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+            </svg>
+          )}
+          {syncLabel}
+        </button>
         <button
           className={`sync-btn phrase-btn ${panelOpen && panelTab === 'phrases' ? 'on' : ''}`}
           title={activeId ? '点击短语快速填入当前账号的输入框' : '点击短语快速填入输入框（需先打开账号）'}

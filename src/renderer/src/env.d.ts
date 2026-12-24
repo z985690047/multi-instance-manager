@@ -89,8 +89,22 @@ export interface PhraseSettings {
 export interface AppSettings {
   naming: NamingSettings
   phrase: PhraseSettings
+  auth: AuthSettings
   /** 应用版本（settings:get 附带，供「关于」展示） */
   version?: string
+}
+
+/** 激活结果：ok=false 时 error 为可直接展示的失败原因 */
+export interface ActivationResult {
+  ok: boolean
+  code?: string
+  error?: string
+}
+
+/** 激活门禁状态 */
+export interface AuthStatus {
+  activated: boolean
+  code: string | null
 }
 
 export interface Api {
@@ -126,9 +140,27 @@ export interface Api {
   openSettings(): Promise<void>
   /** 设置窗口内关闭自己 */
   closeSettings(): Promise<void>
+  /** 主窗口里打开独立同步文件窗口 */
+  openSync(): Promise<void>
+  /** 同步文件窗口内关闭自己 */
+  closeSync(): Promise<void>
+  /** 同步文件窗口内提交：主进程取当前激活账号发起同步（窗口提交后即关，失败原因走主窗口 toast） */
+  syncSubmit(url: string, target: 'chat' | 'task'): Promise<{ ok: boolean; reason?: string }>
   setBounds(r: { x: number; y: number; width: number; height: number }): void
   revealDownload(savePath: string): void
   winControl(action: 'min' | 'max' | 'close'): void
+  /** 当前激活门禁状态（设置「账号」展示用） */
+  authStatus(): Promise<AuthStatus>
+  /** 激活码绑定当前设备（远程校验并签发凭证），成功后本地持久化 */
+  activate(code: string): Promise<ActivationResult>
+  /** 启动在线校验结果推送：unbound=已解绑或绑定其他设备；offline=网络不可达 */
+  onVerifyResult(cb: (r: 'unbound' | 'offline') => void): () => void
+  /** 拉取启动在线校验结果（null=无） */
+  getVerifyResult(): Promise<'unbound' | 'offline' | null>
+  /** 激活成功回执：主进程关闭激活窗并启动主应用 */
+  enterApp(): void
+  /** 激活窗右上角 ×：放弃激活退出应用 */
+  quitAuth(): void
   onAccounts(cb: (data: Account[]) => void): () => void
   onTabs(cb: (data: TabInfo) => void): () => void
   onPresence(cb: (data: Record<string, Presence>) => void): () => void

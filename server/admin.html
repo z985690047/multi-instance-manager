@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>激活码管理</title>
+<style>
+  :root { --bg:#f5f6f8; --card:#fff; --line:#e5e7eb; --text:#1f2937; --sub:#6b7280;
+          --accent:#2563eb; --danger:#dc2626; --ok:#16a34a; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text);
+         font: 14px/1.5 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 24px 16px 48px; }
+  header { display:flex; align-items:center; justify-content:space-between; margin-bottom:16px; }
+  h1 { font-size:18px; margin:0; }
+  .meta { color:var(--sub); font-size:12px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:16px; }
+  .toolbar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  input, select, button { font:inherit; }
+  input[type=text], input[type=password], input[type=number] { padding:7px 10px; border:1px solid var(--line); border-radius:8px; outline:none; }
+  input[type=text]:focus, input[type=password]:focus, input[type=number]:focus { border-color:var(--accent); }
+  button { padding:7px 14px; border:0; border-radius:8px; background:var(--accent); color:#fff; cursor:pointer; }
+  button.ghost { background:transparent; color:var(--accent); border:1px solid var(--accent); }
+  button.danger { background:transparent; color:var(--danger); border:1px solid var(--danger); }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:9px 8px; border-bottom:1px solid var(--line); font-size:13px; }
+  th { color:var(--sub); font-weight:500; }
+  code.code { font-family:ui-monospace, Menlo, monospace; letter-spacing:.5px; }
+  .badge { display:inline-block; padding:2px 8px; border-radius:99px; font-size:12px; white-space:nowrap; }
+  .badge.free { background:#f0fdf4; color:var(--ok); }
+  .badge.used { background:#eff6ff; color:var(--accent); }
+  th:last-child, td:last-child { white-space:nowrap; }
+  td:last-child button { margin-right:6px; }
+  .muted { color:var(--sub); font-size:12px; }
+  .toast { position:fixed; left:50%; bottom:32px; transform:translateX(-50%);
+           background:#111827; color:#fff; padding:9px 18px; border-radius:8px; font-size:13px;
+           opacity:0; pointer-events:none; transition:opacity .2s; }
+  .toast.show { opacity:.92; }
+  /* 登录态 */
+  #login { max-width:360px; margin:12vh auto 0; text-align:center; }
+  #login .card { padding:28px; }
+  #login input { width:100%; margin:12px 0; text-align:center; }
+  .hidden { display:none !important; }
+  .newcodes { margin-top:10px; padding:10px; background:#eff6ff; border-radius:8px; font-family:ui-monospace,monospace; font-size:13px; line-height:1.8; }
+</style>
+</head>
+<body>
+<div class="wrap" id="app">
+  <!-- 登录 -->
+  <div id="login">
+    <div class="card">
+      <h1 style="margin-bottom:4px">激活码管理</h1>
+      <div class="muted">管理员账号登录</div>
+      <input id="user" type="text" placeholder="账号" autofocus>
+      <input id="pwd" type="password" placeholder="密码">
+      <div><button id="loginBtn">登录</button></div>
+      <div class="muted" style="margin-top:10px">忘记密码？在服务器执行 <code>python3 main.py passwd 用户名 新密码</code></div>
+    </div>
+  </div>
+
+  <!-- 管理主界面 -->
+  <div id="main" class="hidden">
+    <header>
+      <h1>激活码管理</h1>
+      <div>
+        <span class="meta" id="stat"></span>
+        <button class="ghost" id="logoutBtn">退出</button>
+      </div>
+    </header>
+    <div class="card toolbar">
+      <span class="muted">生成数量</span>
+      <input id="genCount" type="number" min="1" max="100" value="5" style="width:80px">
+      <button id="genBtn">生成激活码</button>
+      <span style="flex:1"></span>
+      <input id="search" type="text" placeholder="搜索激活码 / 设备" style="width:200px">
+      <button class="ghost" id="refreshBtn">刷新</button>
+    </div>
+    <div class="card" style="padding:8px 16px">
+      <table>
+        <thead><tr><th style="width:32%">激活码</th><th>状态</th><th>绑定设备</th><th>激活时间</th><th style="width:150px"></th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <div class="muted" id="empty" style="padding:20px 0;text-align:center">暂无激活码</div>
+    </div>
+    <div class="newcodes hidden" id="newcodes"></div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+<script>
+const $ = (id) => document.getElementById(id)
+let session = localStorage.getItem('admin_session') || ''
+const fmt = (ts) => ts ? new Date(ts * 1000).toLocaleString('zh-CN', { hour12: false }) : '—'
+
+function toast(msg) {
+  const t = $('toast'); t.textContent = msg; t.classList.add('show')
+  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 1800)
+}
+
+async function api(path, body) {
+  const res = await fetch(path, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: { 'content-type': 'application/json', 'x-admin-token': session },
+    body: body === undefined ? undefined : JSON.stringify(body)
+  })
+  const data = await res.json().catch(() => ({}))
+  if (res.status === 401) { showLogin(); throw new Error(data.detail || '未登录或会话已过期') }
+  if (!res.ok || data.ok === false) throw new Error(data.detail || '请求失败')
+  return data
+}
+
+function showLogin() { $('login').classList.remove('hidden'); $('main').classList.add('hidden'); localStorage.removeItem('admin_session'); session = '' }
+function showMain() { $('login').classList.add('hidden'); $('main').classList.remove('hidden'); load() }
+
+let codes = []
+async function load() {
+  const data = await api('/api/admin/codes')
+  codes = data.codes || []
+  const used = codes.filter(c => c.bound).length
+  $('stat').textContent = `共 ${codes.length} 个 · 已绑定 ${used} · 未绑定 ${codes.length - used}`
+  render()
+}
+
+function render() {
+  const q = $('search').value.trim().toLowerCase()
+  const list = codes.filter(c => !q || c.code.toLowerCase().includes(q) ||
+    (c.device_name || '').toLowerCase().includes(q))
+  $('empty').style.display = list.length ? 'none' : 'block'
+  $('rows').innerHTML = list.map(c => `
+    <tr>
+      <td><code class="code">${c.code}</code></td>
+      <td>${c.bound ? '<span class="badge used">已绑定</span>' : '<span class="badge free">未绑定</span>'}</td>
+      <td>${c.bound ? (c.device_name || '未知设备') : '—'}</td>
+      <td class="muted">${fmt(c.activated_at)}</td>
+      <td>
+        <button class="ghost" onclick="copyCode('${c.code}')">复制</button>
+        ${c.bound ? `<button class="danger" onclick="doUnbind('${c.code}')">解绑</button>` : ''}
+      </td>
+    </tr>`).join('')
+}
+
+// HTTP 环境下 navigator.clipboard 不可用（仅 HTTPS/localhost），降级用 execCommand
+function copyText(text) {
+  if (navigator.clipboard && window.isSecureContext) {
+    return navigator.clipboard.writeText(text)
+  }
+  const ta = document.createElement('textarea')
+  ta.value = text
+  ta.style.position = 'fixed'
+  ta.style.opacity = '0'
+  document.body.appendChild(ta)
+  ta.select()
+  let ok = true
+  try { ok = document.execCommand('copy') } catch (e) { ok = false }
+  document.body.removeChild(ta)
+  return ok ? Promise.resolve() : Promise.reject(new Error('copy failed'))
+}
+
+window.copyCode = (code) => {
+  copyText(code).then(() => toast('已复制 ' + code), () => toast('复制失败，请手动选择复制'))
+}
+window.doUnbind = async (code) => {
+  if (!confirm(`确定解绑 ${code} 吗？该设备下次使用需重新激活。`)) return
+  await api('/api/admin/unbind', { code })
+  toast('已解绑 ' + code); load()
+}
+
+$('loginBtn').onclick = async () => {
+  const username = $('user').value.trim(), password = $('pwd').value
+  if (!username || !password) return toast('请输入账号和密码')
+  try {
+    const data = await fetch('/api/admin/login', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username, password })
+    }).then((r) => r.json())
+    if (!data.ok) throw new Error(data.detail || '登录失败')
+    session = data.token
+    localStorage.setItem('admin_session', session)
+    showMain()
+  } catch (e) { toast(e.message) }
+}
+$('pwd').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('loginBtn').click() })
+$('logoutBtn').onclick = showLogin
+$('refreshBtn').onclick = () => load().catch(e => toast(e.message))
+$('search').addEventListener('input', render)
+$('genBtn').onclick = async () => {
+  const n = parseInt($('genCount').value, 10) || 1
+  $('genBtn').disabled = true
+  try {
+    const data = await api('/api/admin/gen', { count: n })
+    $('newcodes').classList.remove('hidden')
+    $('newcodes').innerHTML = '新生成：<br>' + data.codes.join('<br>')
+    toast(`已生成 ${data.codes.length} 个激活码`); load()
+  } catch (e) { toast(e.message) }
+  $('genBtn').disabled = false
+}
+
+if (session) { api('/api/admin/codes').then(showMain).catch(() => showLogin()) } else showLogin()
+</script>
+</body>
+</html>

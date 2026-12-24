@@ -146,6 +146,9 @@ export class AccountStore {
 
 export type NamingMode = 'filename' | 'prefix' | 'dated' | 'custom'
 
+/** 登录服务器默认地址（登录页可在「服务器设置」里改，改完持久化到 settings.json） */
+export const AUTH_SERVER_DEFAULT = 'http://47.106.72.238:14150'
+
 export interface NamingSettings {
   mode: NamingMode
   /** mode=custom 时使用的自定义模板，占位符形如 {filename} */
@@ -167,6 +170,12 @@ export interface PhraseSettings {
 export interface AppSettings {
   naming: NamingSettings
   phrase: PhraseSettings
+  auth: AuthSettings
+}
+
+/** 登录服务器地址（登录页可改） */
+export interface AuthSettings {
+  serverUrl: string
 }
 
 const NAMING_MODES: NamingMode[] = ['filename', 'prefix', 'dated', 'custom']
@@ -186,6 +195,7 @@ export class SettingsStore {
       const raw = JSON.parse(fs.readFileSync(this.file, 'utf8')) as Partial<AppSettings> | null
       const n = raw?.naming
       const ph = raw?.phrase
+      const au = raw?.auth
       return {
         naming: {
           mode: n && NAMING_MODES.includes(n.mode) ? n.mode : 'filename',
@@ -194,10 +204,18 @@ export class SettingsStore {
         phrase: {
           mode: ph && PHRASE_MODES.includes(ph.mode) ? ph.mode : 'append',
           autoSend: ph?.autoSend === true
+        },
+        auth: {
+          serverUrl:
+            typeof au?.serverUrl === 'string' && au.serverUrl.trim() ? au.serverUrl.trim() : AUTH_SERVER_DEFAULT
         }
       }
     } catch {
-      return { naming: { mode: 'filename', custom: '' }, phrase: { mode: 'append', autoSend: false } }
+      return {
+        naming: { mode: 'filename', custom: '' },
+        phrase: { mode: 'append', autoSend: false },
+        auth: { serverUrl: AUTH_SERVER_DEFAULT }
+      }
     }
   }
 
@@ -207,7 +225,8 @@ export class SettingsStore {
         mode: NAMING_MODES.includes(naming.mode) ? naming.mode : 'filename',
         custom: naming.custom.replace(/[\r\n]/g, '').trim().slice(0, 100)
       },
-      phrase: this.settings.phrase
+      phrase: this.settings.phrase,
+      auth: this.settings.auth
     }
     this.save()
     return this.settings
@@ -219,7 +238,8 @@ export class SettingsStore {
       phrase: {
         mode: PHRASE_MODES.includes(phrase.mode) ? phrase.mode : 'append',
         autoSend: phrase.autoSend === true
-      }
+      },
+      auth: this.settings.auth
     }
     this.save()
     return this.settings

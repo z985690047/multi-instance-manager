@@ -723,24 +723,48 @@ textarea {
   }
 }
 
+/* ---------- 同步文件（独立窗口，hash #sync）：框架复用设置窗口样式，仅表单部分独立 ---------- */
 .sync-form {
-  -webkit-app-region: no-drag;
-  flex: 0 1 560px;
-  min-width: 240px;
-  max-width: 560px;
+  flex: 1;
+  min-height: 0;
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 18px 18px;
+}
+
+.sync-field {
+  display: flex;
+  flex-direction: column;
   gap: 6px;
-  overflow: hidden;
+}
+
+.sync-label {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.sync-form input {
+  height: 36px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0 12px;
+  font-size: 12.5px;
+  color: var(--text);
+  background: var(--bg);
+  outline: none;
+}
+
+.sync-form input:focus {
+  border-color: var(--accent);
 }
 
 /* 同步目标切换：新对话 / 新任务 */
 .sync-target {
-  flex: none;
   display: flex;
   align-items: center;
   gap: 2px;
-  height: 28px;
+  height: 38px;
   padding: 2px;
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -748,13 +772,14 @@ textarea {
 }
 
 .sync-target button {
-  height: 22px;
+  flex: 1;
+  height: 32px;
   padding: 0 6px;
   border: none;
   border-radius: 4px;
   background: transparent;
   color: var(--text-2);
-  font-size: 11.5px;
+  font-size: 12px;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -770,28 +795,27 @@ textarea {
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 
-.sync-form input {
-  flex: 1;
-  min-width: 0;
-  height: 28px;
-  border: 1px solid var(--accent);
-  border-radius: 6px;
-  padding: 0 10px;
-  font-size: 12px;
-  color: var(--text);
-  background: #fff;
-  outline: none;
-  white-space: nowrap;
-  overflow-x: auto;
-  overflow-y: hidden;
-  text-overflow: clip;
+/* 多目录 zip 拆分提示：仅新对话模式显示，贴近同步目标行 */
+.sync-hint {
+  margin-top: -6px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-2);
+}
+
+.sync-foot {
+  margin-top: auto;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 8px;
 }
 
 .sync-form .sync-ok,
 .sync-form .sync-cancel {
   flex: none;
   height: 28px;
-  padding: 0 12px;
+  padding: 0 14px;
   border-radius: 6px;
   font-size: 12px;
   cursor: pointer;
@@ -1816,3 +1840,146 @@ textarea {
   color: var(--text-2);
   line-height: 1.7;
 }
+
+/* ---------- 登录门禁 ---------- */
+
+.login-form {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px 32px 22px;
+}
+
+.login-brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  margin: 10px 0 16px;
+}
+
+.login-logo {
+  width: 52px;
+  height: 52px;
+  border-radius: 14px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 24px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 4px;
+}
+
+.login-name {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.login-sub {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.login-field input {
+  width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--bg);
+  outline: none;
+}
+
+.login-field input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-bg);
+}
+
+.login-field input::placeholder {
+  color: var(--text-3);
+}
+
+.login-error {
+  font-size: 12px;
+  color: var(--danger);
+  line-height: 1.5;
+}
+
+.login-ok {
+  height: 38px;
+  border: none;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.login-ok:hover:not(:disabled) {
+  background: #2a63e8;
+}
+
+.login-ok:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.login-ok:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* ---------- 设置「账号」标签：当前登录用户与退出登录 ---------- */
+
+.settings-account {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  width: 100%;
+}
+
+.account-avatar {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: var(--accent-bg);
+  color: var(--accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  font-weight: 600;
+  flex: none;
+}
+
+.account-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.account-name {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-state {
+  font-size: 12px;
+  color: var(--text-3);
+  margin-top: 2px;
+}
+

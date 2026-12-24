@@ -3,6 +3,7 @@ import { doubaoSession } from './ua'
 import { appendFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { AccountStore, PhraseStore, SettingsStore, type Account } from './store'
+import { ActivationStore } from './auth'
 import { ViewManager, type Presence } from './manager'
 import { createTray, setTrayAlert, setTrayOpenHandler } from './tray'
 import { ArtifactManager } from './artifacts'
@@ -51,9 +52,12 @@ protocol.registerSchemesAsPrivileged([
 
 let win: BrowserWindow | null = null
 let settingsWin: BrowserWindow | null = null
+let syncWin: BrowserWindow | null = null
+let loginWin: BrowserWindow | null = null
 let store: AccountStore
 let phrases: PhraseStore
 let settingsStore: SettingsStore
+let auth: ActivationStore
 let manager: ViewManager
 let artifacts: ArtifactManager
 let attachment: AttachmentManager
@@ -160,8 +164,254 @@ function createSettingsWindow(): void {
   }
 }
 
+/** 同步文件窗口：独立 BrowserWindow（模态挂主窗口），原生窗口天然盖住豆包 WebContentsView，主窗口 DOM 无需 overlay hack */
+function createSyncWindow(): void {
+  if (syncWin && !syncWin.isDestroyed()) {
+    syncWin.show()
+    syncWin.focus()
+    return
+  }
+  const parent = win && !win.isDestroyed() ? win : null
+  const [px, py] = parent ? parent.getPosition() : [0, 0]
+  const [pw, ph] = parent ? parent.getSize() : [1320, 840]
+  const sw = 480
+  const sh = 316
+  const w = new BrowserWindow({
+    parent: parent ?? undefined,
+    modal: !!parent,
+    x: px + Math.round((pw - sw) / 2),
+    y: py + Math.round((ph - sh) / 2),
+    width: sw,
+    height: sh,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    show: false,
+    // 无边框且不带红绿灯（同步窗口只需关闭，有 × 和 Esc），标题栏可整体用于拖动
+    frame: false,
+    title: '同步文件',
+    backgroundColor: '#ffffff',
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js')
+    }
+  })
+  syncWin = w
+  w.on('closed', () => {
+    syncWin = null
+  })
+  w.once('ready-to-show', () => w.show())
+  w.setMenu(null)
+  // 同一渲染入口，用 hash 路由区分：#sync 只渲染同步文件面板
+  if (process.env['ELECTRON_RENDERER_URL']) {
+    void w.loadURL(process.env['ELECTRON_RENDERER_URL'] + '/#sync')
+  } else {
+    void w.loadFile(join(__dirname, '../renderer/index.html'), { hash: 'sync' })
+  }
+}
+
 function push(channel: string, payload: unknown): void {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload)
+}
+
+/**
+ * 登录窗口：启动门禁。未登录时它是唯一窗口，主窗口/托盘/豆包会话全部延后到
+ * 登录成功（startMainApp）才初始化；关闭登录窗 = 放弃登录 = 退出程序。
+ */
+function createLoginWindow(): void {
+  const w = new BrowserWindow({
+    width: 400,
+    height: 468,
+    resizable: false,
+    minimizable: true,
+    maximizable: false,
+    fullscreenable: false,
+    show: false,
+    frame: false,
+    title: '登录',
+    backgroundColor: '#ffffff',
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js')
+    }
+  })
+  loginWin = w
+  w.on('closed', () => {
+    loginWin = null
+  })
+  // 未登录时没有托盘/主窗可去，关闭登录窗直接退出应用
+  w.on('close', (e) => {
+    if (!app.isQuitting) {
+      e.preventDefault()
+      app.quit()
+    }
+  })
+  w.once('ready-to-show', () => w.show())
+  w.setMenu(null)
+  // 同一渲染入口，用 hash 路由区分：#login 只渲染登录面板
+  if (process.env['ELECTRON_RENDERER_URL']) {
+    void w.loadURL(process.env['ELECTRON_RENDERER_URL'] + '/#login')
+  } else {
+    void w.loadFile(join(__dirname, '../renderer/index.html'), { hash: 'login' })
+  }
+}
+
+/** 启动在线校验结果（unbound/offline），供激活窗渲染层拉取或订阅 */
+let verifyResult: 'unbound' | 'offline' | null = null
+
+/**
+ * 已有本地激活凭证：打开激活窗的同时联网核验绑定关系（严格在线校验）。
+ * 服务器确认绑定 → 直接进主应用；已解绑/绑到其他设备 → 清凭证并回激活；
+ * 网络不可达 → 回激活窗提示检查网络（断网不可用）。
+ */
+async function bootActivatedApp(): Promise<void> {
+  createLoginWindow()
+  const r = await auth.verifyOnline(settingsStore.settings.auth.serverUrl)
+  if (r === 'ok') {
+    // 验证期间用户可能已手动重新激活走 enterApp（loginWin 置空），避免重复启动
+    if (!loginWin || loginWin.isDestroyed()) return
+    startMainApp()
+    loginWin.destroy()
+    loginWin = null
+    return
+  }
+  // unbound 且窗口仍存在（未被重新激活销毁）才清凭证，避免误删验证期间刚激活的凭证
+  verifyResult = r
+  if (r === 'unbound' && loginWin && !loginWin.isDestroyed()) {
+    auth.invalidate()
+  }
+  if (loginWin && !loginWin.isDestroyed()) {
+    loginWin.webContents.send('auth:verify-result', r)
+  }
+}
+
+/** 激活相关 IPC：激活门禁窗口与主窗口共用 preload，必须在门禁阶段就注册 */function registerAuthIpc(): void {
+  ipcMain.handle('auth:status', () => ({
+    activated: auth.isActivated(),
+    code: auth.isActivated() ? auth.code : null
+  }))
+  // 激活窗渲染层拉取启动校验结果（避免事件先于订阅到达而丢失）
+  ipcMain.handle('auth:verify-result', () => verifyResult)
+  ipcMain.handle('auth:activate', async (_e, p: { code: string }) => {
+    // 服务器地址由主进程配置，不暴露给用户
+    return auth.activate(String(p?.code ?? ''), settingsStore.settings.auth.serverUrl)
+  })
+  // 激活成功后由渲染层回执进入主应用；主进程切换激活窗 → 主窗口
+  ipcMain.on('auth:enter', () => {
+    if (!auth.isActivated()) return
+    // 防重复触发（渲染层只应调用一次，双击/竞态兜底）
+    if (!loginWin || loginWin.isDestroyed()) return
+    startMainApp()
+    // 用 destroy 而非 close：激活窗的 close 事件被门禁视为「放弃激活」，会退出应用
+    loginWin.destroy()
+    loginWin = null
+  })
+  // 激活窗右上角 ×：放弃激活退出应用
+  ipcMain.on('auth:quit', () => {
+    app.quit()
+  })
+}
+
+/** 主应用启动：登录通过后（或启动时已登录）才初始化主窗口、豆包会话与托盘 */
+function startMainApp(): void {
+  store = new AccountStore(app.getPath('userData'))
+  phrases = new PhraseStore(app.getPath('userData'))
+  win = createWindow()
+  manager = new ViewManager(win, store, push)
+  artifacts = new ArtifactManager(push, app.getPath('userData'), (item) => {
+    // 系统通知只补「窗口不在前台」的场景；前台时渲染层 toast 已经提醒过了
+    if (win && !win.isDestroyed() && win.isFocused()) return
+    const acc = store.accounts.find((a) => a.id === item.accountId)
+    const n = new Notification({
+      title: item.kind === 'video' ? '新视频已生成' : '新图片已生成',
+      body: `${acc?.name ?? '豆包账号'} · ${item.filename}`,
+      silent: false
+    })
+    n.on('click', () => {
+      if (win && !win.isDestroyed()) {
+        if (win.isMinimized()) win.restore()
+        win.show()
+        win.focus()
+      }
+    })
+    n.show()
+    // Windows 追加：任务栏按钮闪烁 + 托盘图标闪烁，窗口聚焦后自动停止
+    if (process.platform === 'win32' && win && !win.isDestroyed()) {
+      win.flashFrame(true)
+      setTrayAlert(true)
+    }
+    // macOS 追加：Dock 角标累计未读数 + 图标弹跳，窗口聚焦后清除
+    const dock = getDock()
+    if (dock) {
+      dockBadgeCount += 1
+      dock.setBadge(String(dockBadgeCount))
+      if (dockBounceId < 0) dockBounceId = dock.bounce()
+    }
+  })
+  manager.onViewSession = (ses, id) => artifacts.attach(ses, id)
+  manager.onViewCreated = (wc, id) => artifacts.attachView(wc, id)
+  attachment = new AttachmentManager(
+    push,
+    (id) => manager.activeWebContents(id),
+    app.getPath('userData'),
+    () => settingsStore.settings.naming
+  )
+
+  // 视频代理：artifactstream://v/<item.id>，经对应账号 session 转发，透传 Range 支持拖动
+  protocol.handle('artifactstream', async (req) => {
+    let status = 500
+    try {
+      const id = decodeURIComponent(new URL(req.url).pathname.replace(/^\//, ''))
+      const item = artifacts.get(id)
+      dlog(`req ${req.url} -> ${id} ${item ? item.kind : 'NOT FOUND'}`)
+      if (!item) return new Response('not found', { status: 404 })
+      // 视频：主进程单条流下载到本地缓存，预览与下载共用同一条流。
+      // 直接让渲染进程直连上游时，<video> 缓冲够了就停止读取，未消费的响应体会占满
+      // HTTP/2 连接级流控窗口，同域后续请求（预览续读、下载）连响应头都拿不到，
+      // 最终 net::ERR_HTTP2_PROTOCOL_ERROR（探针已验证）。
+      if (item.kind === 'video') {
+        // ?thumb=1 是列表首帧封面：只取文件头，不触发整段缓存
+        const thumb = new URL(req.url).searchParams.get('thumb') === '1'
+        const res = thumb
+          ? await artifacts.serveThumb(item)
+          : await artifacts.serveVideo(item, req.headers.get('range'))
+        status = res.status
+        dlog(
+          `${thumb ? 'thumb' : 'video cache'} status=${status} range=${req.headers.get('range') ?? 'none'}`
+        )
+        return res
+      }
+      const ses = doubaoSession(item.accountId)
+      const headers: Record<string, string> = {}
+      const res = await ses.fetch(item.url, { headers })
+      status = res.status
+      dlog(`upstream status=${status} ct=${res.headers.get('content-type')} cl=${res.headers.get('content-length')}`)
+      const resHeaders = new Headers()
+      for (const k of ['content-type', 'content-length', 'content-range', 'accept-ranges']) {
+        const v = res.headers.get(k)
+        if (v) resHeaders.set(k, v)
+      }
+      if (!resHeaders.has('accept-ranges')) resHeaders.set('accept-ranges', 'bytes')
+      return new Response(res.body, { status: res.status, headers: resHeaders })
+    } catch (err) {
+      dlog(`error: ${String(err)}`)
+      return new Response(String(err), { status: 502 })
+    } finally {
+      dlog(`done status=${status}`)
+    }
+  })
+
+  registerIpc()
+  createTray(() => {
+    if (!win) return
+    win.isVisible() && !win.isMinimized() ? win.hide() : (win.show(), win.focus())
+  }, () => manager.recentAccounts(5))
+  setTrayOpenHandler((id) => {
+    manager.open(id)
+    win?.show()
+    win?.focus()
+  })
+  manager.startPresencePolling((p: Record<string, Presence>) => push('state:presence', p))
 }
 
 // macOS Dock 提醒：未读新产物角标计数 + 图标弹跳；窗口聚焦即清除
@@ -278,6 +528,19 @@ function registerIpc(): void {
   ipcMain.handle('settings:close', () => {
     if (settingsWin && !settingsWin.isDestroyed()) settingsWin.close()
   })
+  // 同步文件窗口：独立 BrowserWindow，提交时主进程直接取当前激活账号发起同步；
+  // invoke 不等 attach 流程跑完（窗口提交后即关，失败原因经 attach:event 推给主窗口 toast）
+  ipcMain.handle('sync:open', () => {
+    createSyncWindow()
+  })
+  ipcMain.handle('sync:close', () => {
+    if (syncWin && !syncWin.isDestroyed()) syncWin.close()
+  })
+  ipcMain.handle('sync:submit', (_e, p: { url: string; target: 'chat' | 'task' }) => {
+    const accountId = manager.tabsState().activeId
+    if (!accountId) return { ok: false, reason: '请先打开并切换到该账号的标签页' }
+    return attachment.attachFromUrl(accountId, p.url, p.target)
+  })
   ipcMain.on('view:bounds', (_e, r: { x: number; y: number; width: number; height: number }) => {
     manager.setBounds(r)
   })
@@ -297,9 +560,10 @@ if (!gotLock) {
   app.quit()
 } else {
   app.on('second-instance', () => {
-    if (win) {
-      win.show()
-      win.focus()
+    const target = loginWin && !loginWin.isDestroyed() ? loginWin : win
+    if (target) {
+      target.show()
+      target.focus()
     }
   })
 
@@ -373,110 +637,24 @@ if (!gotLock) {
     } else {
       Menu.setApplicationMenu(null)
     }
-    store = new AccountStore(app.getPath('userData'))
-    phrases = new PhraseStore(app.getPath('userData'))
+    // 激活门禁：本地凭证有效时仍需联网核验绑定关系（后台解绑立即失效）
+    auth = new ActivationStore(app.getPath('userData'))
     settingsStore = new SettingsStore(app.getPath('userData'))
     streamLog = join(app.getPath('userData'), 'stream-debug.log')
-    win = createWindow()
-    manager = new ViewManager(win, store, push)
-    artifacts = new ArtifactManager(push, app.getPath('userData'), (item) => {
-      // 系统通知只补「窗口不在前台」的场景；前台时渲染层 toast 已经提醒过了
-      if (win && !win.isDestroyed() && win.isFocused()) return
-      const acc = store.accounts.find((a) => a.id === item.accountId)
-      const n = new Notification({
-        title: item.kind === 'video' ? '新视频已生成' : '新图片已生成',
-        body: `${acc?.name ?? '豆包账号'} · ${item.filename}`,
-        silent: false
-      })
-      n.on('click', () => {
-        if (win && !win.isDestroyed()) {
-          if (win.isMinimized()) win.restore()
-          win.show()
-          win.focus()
-        }
-      })
-      n.show()
-      // Windows 追加：任务栏按钮闪烁 + 托盘图标闪烁，窗口聚焦后自动停止
-      if (process.platform === 'win32' && win && !win.isDestroyed()) {
-        win.flashFrame(true)
-        setTrayAlert(true)
-      }
-      // macOS 追加：Dock 角标累计未读数 + 图标弹跳，窗口聚焦后清除
-      const dock = getDock()
-      if (dock) {
-        dockBadgeCount += 1
-        dock.setBadge(String(dockBadgeCount))
-        if (dockBounceId < 0) dockBounceId = dock.bounce()
-      }
-    })
-    manager.onViewSession = (ses, id) => artifacts.attach(ses, id)
-    manager.onViewCreated = (wc, id) => artifacts.attachView(wc, id)
-    attachment = new AttachmentManager(
-      push,
-      (id) => manager.activeWebContents(id),
-      app.getPath('userData'),
-      () => settingsStore.settings.naming
-    )
-
-    // 视频代理：artifactstream://v/<item.id>，经对应账号 session 转发，透传 Range 支持拖动
-    protocol.handle('artifactstream', async (req) => {
-      let status = 500
-      try {
-        const id = decodeURIComponent(new URL(req.url).pathname.replace(/^\//, ''))
-        const item = artifacts.get(id)
-        dlog(`req ${req.url} -> ${id} ${item ? item.kind : 'NOT FOUND'}`)
-        if (!item) return new Response('not found', { status: 404 })
-        // 视频：主进程单条流下载到本地缓存，预览与下载共用同一条流。
-        // 直接让渲染进程直连上游时，<video> 缓冲够了就停止读取，未消费的响应体会占满
-        // HTTP/2 连接级流控窗口，同域后续请求（预览续读、下载）连响应头都拿不到，
-        // 最终 net::ERR_HTTP2_PROTOCOL_ERROR（探针已验证）。
-        if (item.kind === 'video') {
-          // ?thumb=1 是列表首帧封面：只取文件头，不触发整段缓存
-          const thumb = new URL(req.url).searchParams.get('thumb') === '1'
-          const res = thumb
-            ? await artifacts.serveThumb(item)
-            : await artifacts.serveVideo(item, req.headers.get('range'))
-          status = res.status
-          dlog(
-            `${thumb ? 'thumb' : 'video cache'} status=${status} range=${req.headers.get('range') ?? 'none'}`
-          )
-          return res
-        }
-        const ses = doubaoSession(item.accountId)
-        const headers: Record<string, string> = {}
-        const res = await ses.fetch(item.url, { headers })
-        status = res.status
-        dlog(`upstream status=${status} ct=${res.headers.get('content-type')} cl=${res.headers.get('content-length')}`)
-        const resHeaders = new Headers()
-        for (const k of ['content-type', 'content-length', 'content-range', 'accept-ranges']) {
-          const v = res.headers.get(k)
-          if (v) resHeaders.set(k, v)
-        }
-        if (!resHeaders.has('accept-ranges')) resHeaders.set('accept-ranges', 'bytes')
-        return new Response(res.body, { status: res.status, headers: resHeaders })
-      } catch (err) {
-        dlog(`error: ${String(err)}`)
-        return new Response(String(err), { status: 502 })
-      } finally {
-        dlog(`done status=${status}`)
-      }
-    })
-
-    registerIpc()
-    createTray(() => {
-      if (!win) return
-      win.isVisible() && !win.isMinimized() ? win.hide() : (win.show(), win.focus())
-    }, () => manager.recentAccounts(5))
-    setTrayOpenHandler((id) => {
-      manager.open(id)
-      win?.show()
-      win?.focus()
-    })
-    manager.startPresencePolling((p: Record<string, Presence>) => push('state:presence', p))
+    // 激活相关 IPC 始终注册：激活窗要用，已激活状态下设置页的账号信息也要用
+    registerAuthIpc()
+    if (auth.isActivated()) {
+      void bootActivatedApp()
+    } else {
+      createLoginWindow()
+    }
   })
 
   app.on('activate', () => {
-    if (win) {
+    // 未登录时 Dock 点开应回到登录窗；登录窗已关闭（放弃登录）则不复活
+    if (loginWin && !loginWin.isDestroyed()) {
+      loginWin.show()
+    } else if (win) {
       win.show()
     }
   })

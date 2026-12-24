@@ -1,0 +1,13 @@
+[Unit]
+Description=豆包多开管理器激活服务
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/activation-server
+ExecStart=/opt/activation-server/venv/bin/python main.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
