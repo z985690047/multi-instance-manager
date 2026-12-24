@@ -830,6 +830,37 @@ const ATTACHMENT_UPLOAD_STATE = `(() => {
   return { busy: !!busy, count };
 })()`
 
+/**
+ * 侧栏可导航条目列表（保存普通模式草稿用）：
+ * 输入区有内容时点「新工作任务」会把草稿存成工作模式；实测点侧栏任意对话条目或
+ * 功能菜单（工作台/资料库等）都会把当前内容保存为普通模式草稿并切换过去。
+ * 优先历史对话条目（点击后 URL 变为 /chat/<id>），菜单兜底（历史对话可能为空），
+ * 草稿条目（标题带「[草稿]」前缀）靠后；排除「新对话/新工作任务/创建新项目」。
+ */
+const FIND_SIDEBAR_TARGETS = `(() => {
+  const norm = (s) => (s || '').replace(/\\s+/g, '');
+  const visible = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 };
+  const side = document.querySelector('[data-testid="chat_route_layout_leftside_nav"], [data-testid="flow_chat_sidebar"], [data-testid="chat_list_wrapper"]');
+  const root = side || document.body;
+  const EXCLUDE = ['新对话', '新工作任务', '创建新项目'];
+  const seen = new Set();
+  const out = [];
+  for (const el of root.querySelectorAll('[data-testid="conversation-list-v2-item"], a[href], [role="menuitem"], button')) {
+    if (!visible(el)) continue;
+    const r = el.getBoundingClientRect();
+    const key = Math.round(r.x) + ':' + Math.round(r.y);
+    if (seen.has(key)) continue;
+    const text = norm(el.textContent);
+    if (!text || EXCLUDE.includes(text)) continue;
+    seen.add(key);
+    const conv = el.tagName === 'A' && (el.getAttribute('href') || '').startsWith('/chat/');
+    out.push({ draft: text.startsWith('[草稿]'), conv, text: text.slice(0, 40), x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) });
+    if (out.length >= 16) break;
+  }
+  const w = (c) => (c.draft ? 2 : c.conv ? 0 : 1);
+  return out.sort((a, b) => w(a) - w(b));
+})()`
+
 /** 侧栏「新对话」入口：class 含 nav-link-，文案「新对话」（快捷键 ⇧⌘K） */
 const FIND_NEW_CHAT = `(() => {
   const target = '新对话';
@@ -933,8 +964,7 @@ export class AttachmentManager {
     wc: WebContents,
     jobId: string,
     accountId: string,
-    signal: AbortSignal,
-    opts?: { keepDraft?: boolean }
+    signal: AbortSignal
   ): Promise<void> {
     const evalState = async (): Promise<NewTaskState | null> => {
       try {
@@ -967,14 +997,9 @@ export class AttachmentManager {
       this.dlog(jobId, accountId, '[new-task] current page has draft text')
     }
     // 新任务页上有未发送内容时，点击切换会丢失草稿，直接报错；
-    // 已有对话页里的附件属于会话历史，不能据此阻止另开新任务；
-    // keepDraft（多对话推进）时输入区有草稿正是流程预期（切换时豆包会保存为新对话草稿）
+    // 已有对话页里的附件属于会话历史，不能据此阻止另开新任务
     if (state && (state.hasText || (state.hasAttachment && state.pathIsNew))) {
-      if (opts?.keepDraft) {
-        this.dlog(jobId, accountId, '[new-task] keepDraft mode: proceeding with draft content')
-      } else {
-        throw new Error('未能切换到新工作任务：当前对话有未发送内容，请先发送或清空后再同步')
-      }
+      throw new Error('未能切换到新工作任务：当前对话有未发送内容，请先发送或清空后再同步')
     }
 
     let lastState: NewTaskState | null = state
@@ -1032,14 +1057,8 @@ export class AttachmentManager {
         return false
       }
     }
-    // keepDraft（多对话推进）不走快捷键：严格按已验证的「点新工作任务」按钮流程执行
-    if (opts?.keepDraft) {
-      this.dlog(jobId, accountId, '[new-task] keepDraft mode: skip shortcut, click button directly')
-    } else if ((await triggerShortcut()) && (await waitReady(SHORTCUT_TIMEOUT, 'shortcut'))) {
-      return
-    } else {
-      this.dlog(jobId, accountId, '[new-task] shortcut unavailable or no effect, fallback to click')
-    }
+    if ((await triggerShortcut()) && (await waitReady(SHORTCUT_TIMEOUT, 'shortcut'))) return
+    this.dlog(jobId, accountId, '[new-task] shortcut unavailable or no effect, fallback to click')
 
     let candidates: NewTaskCandidate[] = []
     try {
@@ -1144,8 +1163,7 @@ export class AttachmentManager {
     wc: WebContents,
     jobId: string,
     accountId: string,
-    signal: AbortSignal,
-    opts?: { keepDraft?: boolean }
+    signal: AbortSignal
   ): Promise<void> {
     const evalState = async (): Promise<NewTaskState | null> => {
       try {
@@ -1162,23 +1180,13 @@ export class AttachmentManager {
     const isChatReady = (s: NewTaskState): boolean =>
       s.editorReady && s.pathIsNew && !isWorkTaskComposer(s)
     if (state && isChatReady(state)) {
-      if (opts?.keepDraft) {
-        // 多对话推进中不应处于普通新对话页：说明上一步「新工作任务」没生效，
-        // 继续注入会把下一组内容追加进同一输入框，直接中止保护已保存的草稿
-        throw new Error('多对话推进异常：点击「新工作任务」后页面仍是普通新对话，已停止')
-      }
       this.dlog(jobId, accountId, '[new-chat] already on new chat page in chat mode, skip click')
       return
     }
-    // 当前页有未发送内容时点击「新对话」会丢失，直接报错（与切换新工作任务一致）；
-    // keepDraft 时任务页输入区应为空，若有内容说明异常，放行交给后续就绪判定
+    // 当前页有未发送内容时点击「新对话」会丢失，直接报错（与切换新工作任务一致）
     if (state && (state.hasText || (state.hasAttachment && state.pathIsNew))) {
-      if (opts?.keepDraft) {
-        this.dlog(jobId, accountId, '[new-chat] keepDraft mode: proceeding despite unsent content')
-      } else {
-        this.dlog(jobId, accountId, '[new-chat] current page has unsent content')
-        throw new Error('未能切换到新对话：当前对话有未发送内容，请先发送或清空后再同步')
-      }
+      this.dlog(jobId, accountId, '[new-chat] current page has unsent content')
+      throw new Error('未能切换到新对话：当前对话有未发送内容，请先发送或清空后再同步')
     }
 
     let lastState: NewTaskState | null = state
@@ -1241,14 +1249,8 @@ export class AttachmentManager {
         return false
       }
     }
-    // keepDraft（多对话推进）不走快捷键：严格按已验证的「点新对话」按钮流程执行
-    if (opts?.keepDraft) {
-      this.dlog(jobId, accountId, '[new-chat] keepDraft mode: skip shortcut, click button directly')
-    } else if ((await triggerShortcut()) && (await waitReady(SHORTCUT_TIMEOUT, 'shortcut'))) {
-      return
-    } else {
-      this.dlog(jobId, accountId, '[new-chat] shortcut unavailable or no effect, fallback to click')
-    }
+    if ((await triggerShortcut()) && (await waitReady(SHORTCUT_TIMEOUT, 'shortcut'))) return
+    this.dlog(jobId, accountId, '[new-chat] shortcut unavailable or no effect, fallback to click')
 
     let candidates: NewTaskCandidate[] = []
     try {
@@ -1383,11 +1385,144 @@ export class AttachmentManager {
     this.dlog(jobId, accountId, `[upload] settle wait timeout (${timeoutMs}ms), proceeding`)
   }
 
+  /* ------------- 多对话草稿保存辅助 ------------- */
+
+  /** CDP 鼠标点击指定坐标（move+press+release 真实事件序列，Radix 组件可用） */
+  private async clickPoint(wc: WebContents, x: number, y: number): Promise<void> {
+    const dbg = this.debuggerFor(wc)
+    if (!dbg) throw new Error('调试协议不可用，无法点击页面元素')
+    await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
+    await dbg.sendCommand('Input.dispatchMouseEvent', {
+      type: 'mousePressed',
+      x,
+      y,
+      button: 'left',
+      buttons: 1,
+      clickCount: 1
+    })
+    await dbg.sendCommand('Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      x,
+      y,
+      button: 'left',
+      buttons: 0,
+      clickCount: 1
+    })
+  }
+
+  private async evalJs<T>(wc: WebContents, expr: string): Promise<T | null> {
+    try {
+      return (await wc.executeJavaScript(expr, false)) as T
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * 通过点击侧栏条目保存当前普通模式草稿：
+   * 输入区有内容时点「新工作任务」会把草稿存成工作模式；实测点侧栏任意对话条目或
+   * 功能菜单都会把当前内容保存为普通模式草稿并切换过去。优先历史对话条目，菜单兜底
+   * （历史对话可能为空）；侧栏被收起时先用 ⌘B（win Ctrl+B）展开，结束前按原样恢复。
+   * 导航成功以 path 变化为准（对话条目 -> /chat/<id>，菜单 -> 功能页），不要求编辑器就绪。
+   */
+  private async saveDraftViaSidebar(
+    wc: WebContents,
+    jobId: string,
+    accountId: string,
+    signal: AbortSignal
+  ): Promise<void> {
+    let toggled = false
+    for (let i = 0; i < 10; i++) {
+      if (signal.aborted) throw new Error('已取消')
+      if (wc.isDestroyed()) throw new Error('账号页面已关闭')
+      const items =
+        (await this.evalJs<{
+          draft: boolean
+          conv: boolean
+          text: string
+          x: number
+          y: number
+        }[]>(wc, FIND_SIDEBAR_TARGETS)) ?? []
+      if (!items.length && !toggled) {
+        // 侧栏可能被收起（mac ⌘B / win Ctrl+B 切换显示），展开后重查
+        toggled = true
+        this.dlog(jobId, accountId, '[draft] no sidebar items, toggle sidebar visible')
+        await this.toggleSidebar(wc, jobId, accountId)
+        await delay(800)
+        continue
+      }
+      const c = items[i]
+      if (!c) {
+        if (toggled) await this.toggleSidebar(wc, jobId, accountId)
+        throw new Error('侧栏没有可用于保存草稿的对话条目或菜单（诊断日志：' + this.logFile + '）')
+      }
+      this.dlog(
+        jobId,
+        accountId,
+        `[draft] try sidebar item ${i} (${c.conv ? '对话' : c.draft ? '草稿' : '菜单'}) at ${c.x},${c.y} text=${c.text.slice(0, 30)}`
+      )
+      const before = (await this.evalJs<NewTaskState>(wc, NEW_TASK_STATE))?.path ?? ''
+      await this.clickPoint(wc, c.x, c.y)
+      const deadline = Date.now() + 5000
+      let navigated = false
+      while (Date.now() < deadline) {
+        if (signal.aborted) throw new Error('已取消')
+        if (wc.isDestroyed()) throw new Error('账号页面已关闭')
+        await delay(200)
+        const st = await this.evalJs<NewTaskState>(wc, NEW_TASK_STATE)
+        if (st && st.path && st.path !== before) {
+          navigated = true
+          break
+        }
+      }
+      if (navigated) {
+        this.dlog(jobId, accountId, `[draft] saved via sidebar item, path ${before} -> changed`)
+        await delay(600)
+        return
+      }
+      this.dlog(jobId, accountId, `[draft] click did not navigate (path=${before}), try next`)
+    }
+    throw new Error(`点击侧栏条目未能保存草稿（诊断日志：${this.logFile}）`)
+  }
+
+  /** ⌘B（win Ctrl+B）切换豆包侧栏显示 */
+  private async toggleSidebar(
+    wc: WebContents,
+    jobId: string,
+    accountId: string
+  ): Promise<void> {
+    const useMeta = process.platform === 'darwin'
+    try {
+      wc.focus()
+    } catch {
+      // 渲染进程焦点失败不阻塞，CDP 按键通常仍会送达
+    }
+    const key = { key: 'b', code: 'KeyB', windowsVirtualKeyCode: 66, modifiers: useMeta ? 4 : 2 }
+    const dbg = this.debuggerFor(wc)
+    if (dbg) {
+      try {
+        await dbg.sendCommand('Input.dispatchKeyEvent', { ...key, type: 'keyDown' })
+        await dbg.sendCommand('Input.dispatchKeyEvent', { ...key, type: 'keyUp' })
+        this.dlog(jobId, accountId, `[draft] sidebar toggle dispatched (${useMeta ? 'Cmd' : 'Ctrl'}+B)`)
+        return
+      } catch (e) {
+        this.dlog(jobId, accountId, `[draft] CDP sidebar toggle error: ${errMsg(e)}`)
+      }
+    }
+    try {
+      const mod: Array<'command' | 'control'> = [useMeta ? 'command' : 'control']
+      wc.sendInputEvent({ type: 'keyDown', keyCode: 'b', modifiers: mod })
+      wc.sendInputEvent({ type: 'keyUp', keyCode: 'b', modifiers: mod })
+    } catch (e) {
+      this.dlog(jobId, accountId, `[draft] sendInputEvent sidebar toggle error: ${errMsg(e)}`)
+    }
+  }
+
   /**
    * 完整流程：校验链接 ->（按目标打开新对话/新工作任务）-> 流式下载到临时文件 -> 注入当前可见的对话页输入框。
    * target=chat 时另开一个新对话；target=task 时切到新工作任务。
-   * 新对话模式下若 zip 内含多个根目录，按目录拆成多个新对话草稿：
-   * 每组注入后走「点新工作任务（保存草稿）→ 点新对话」，最后一组留在输入框。
+   * 新对话模式下若 zip 内含多个根目录，按目录拆成多个普通模式新对话草稿：
+   * 每组注入后点侧栏对话条目切换走（内容自动存为普通模式草稿）再点「新对话」回来，最后一组留在输入框。
    * 只接受当前激活账号的可见视图，不使用隐藏临时视图。
    */
   async attachFromUrl(
@@ -1516,9 +1651,10 @@ export class AttachmentManager {
               if (!st || (!st.hasText && !st.hasAttachment)) {
                 throw new Error(`目录「${g.dir}」内容未能注入（输入区为空），已停止后续对话创建`)
               }
-              await this.enterNewTask(wc, jobId, accountId, ac.signal, { keepDraft: true })
-              await delay(1000) // 给豆包落盘草稿留缓冲
-              await this.enterNewChat(wc, jobId, accountId, ac.signal, { keepDraft: true })
+              // 点侧栏对话条目切换走：当前内容自动保存为普通模式草稿
+              // （不能用「新工作任务」推进，那会把草稿存成工作模式）
+              await this.saveDraftViaSidebar(wc, jobId, accountId, ac.signal)
+              await this.enterNewChat(wc, jobId, accountId, ac.signal)
             }
           }
         } else {
