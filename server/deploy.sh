@@ -36,6 +36,7 @@ echo "==> 上传服务文件"
 run "mkdir -p $REMOTE_DIR"
 put main.py "$REMOTE_DIR/main.py"
 put admin.html "$REMOTE_DIR/admin.html"
+put claim.html "$REMOTE_DIR/claim.html"
 put requirements.txt "$REMOTE_DIR/requirements.txt"
 put activation-server.service "$REMOTE_DIR/activation-server.service"
 
