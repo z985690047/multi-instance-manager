@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>领取激活码</title>
+<style>
+  :root { --bg:#f5f6f8; --card:#fff; --line:#e5e7eb; --text:#1f2937; --sub:#6b7280;
+          --accent:#2563eb; --danger:#dc2626; --ok:#16a34a; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text);
+         font: 15px/1.6 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  .wrap { max-width: 480px; margin: 0 auto; padding: 48px 16px 48px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:28px; text-align:center; }
+  h1 { font-size:19px; margin:0 0 6px; }
+  .muted { color:var(--sub); font-size:13px; }
+  .btn { display:block; width:100%; padding:12px; margin-top:20px; border:0; border-radius:10px;
+         background:var(--accent); color:#fff; font-size:16px; cursor:pointer; }
+  .btn:disabled { opacity:.5; cursor:not-allowed; }
+  .btn.ghost { background:transparent; color:var(--accent); border:1px solid var(--accent); margin-top:10px; padding:9px; font-size:14px; }
+  .code-box { margin:20px 0 4px; padding:16px; background:#eff6ff; border:1px dashed var(--accent);
+              border-radius:10px; font-family:ui-monospace,Menlo,monospace; font-size:22px;
+              letter-spacing:1px; user-select:all; }
+  .steps { text-align:left; margin:18px 0 0; padding:14px 16px; background:var(--bg); border-radius:10px; font-size:13px; color:var(--sub); }
+  .steps li { margin:4px 0; }
+  .badge { display:inline-block; padding:3px 10px; border-radius:99px; font-size:12px; margin-bottom:10px; }
+  .badge.open { background:#f0fdf4; color:var(--ok); }
+  .badge.closed { background:#fef2f2; color:var(--danger); }
+  .error { color:var(--danger); font-size:14px; margin-top:14px; }
+  .toast { position:fixed; left:50%; bottom:32px; transform:translateX(-50%);
+           background:#111827; color:#fff; padding:9px 18px; border-radius:8px; font-size:13px;
+           opacity:0; pointer-events:none; transition:opacity .2s; }
+  .toast.show { opacity:.92; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h1>领取激活码</h1>
+    <div id="state" class="muted">正在查询批次状态…</div>
+    <div id="result" style="display:none">
+      <div class="badge open">领取成功</div>
+      <div class="code-box" id="code"></div>
+      <div class="muted">请立即复制并保存，一个码只能激活一台设备</div>
+      <button class="btn" id="copyBtn">复制激活码</button>
+    </div>
+    <button class="btn" id="claimBtn" style="display:none">领取激活码</button>
+    <div class="steps" id="steps" style="display:none">
+      <b style="color:var(--text)">使用步骤</b>
+      <ol style="margin:8px 0 0; padding-left:18px">
+        <li>复制上方激活码</li>
+        <li>打开「豆包多开管理器」，在激活窗口粘贴激活码</li>
+        <li>点「激活」即可使用（激活码绑定这台设备，请勿转借他人）</li>
+      </ol>
+    </div>
+    <div class="error" id="error"></div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+<script>
+const $ = (id) => document.getElementById(id)
+const batch = new URLSearchParams(location.search).get('batch') || ''
+const LS_KEY = 'claimed_code_' + batch.toUpperCase()
+
+function toast(msg) {
+  const t = $('toast'); t.textContent = msg; t.classList.add('show')
+  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 2000)
+}
+
+// HTTP 环境下 navigator.clipboard 不可用，降级 execCommand
+function copyText(text) {
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text)
+  const ta = document.createElement('textarea')
+  ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0'
+  document.body.appendChild(ta); ta.select()
+  let ok = true
+  try { ok = document.execCommand('copy') } catch (e) { ok = false }
+  document.body.removeChild(ta)
+  return ok ? Promise.resolve() : Promise.reject(new Error('copy failed'))
+}
+
+function showResult(code) {
+  $('result').style.display = 'block'
+  $('code').textContent = code
+  $('steps').style.display = 'block'
+  $('claimBtn').style.display = 'none'
+  $('state').textContent = ''
+  $('copyBtn').onclick = () => copyText(code).then(() => toast('已复制'), () => toast('复制失败，请长按/全选手动复制'))
+}
+
+function showError(msg) {
+  $('error').textContent = msg
+  $('state').textContent = ''
+}
+
+async function init() {
+  if (!batch) return showError('领取链接无效（缺少批次参数），请联系管理员获取完整链接')
+  // 本浏览器已领取过：直接展示之前的码，防止刷新丢失
+  const saved = localStorage.getItem(LS_KEY)
+  if (saved) {
+    showResult(saved)
+    $('state').textContent = '你已在本地领取过激活码'
+    return
+  }
+  $('claimBtn').style.display = 'block'
+  $('state').textContent = '批次 ' + batch.toUpperCase()
+}
+
+$('claimBtn').onclick = async () => {
+  $('claimBtn').disabled = true
+  $('error').textContent = ''
+  try {
+    const res = await fetch('/api/claim', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ batch })
+    })
+    const data = await res.json().catch(() => ({}))
+    if (res.ok && data.ok) {
+      localStorage.setItem(LS_KEY, data.code)
+      showResult(data.code)
+    } else {
+      $('claimBtn').style.display = 'none'
+      showError(data.detail || '领取失败，请稍后重试')
+    }
+  } catch (e) {
+    $('claimBtn').disabled = false
+    showError('网络异常，请检查网络后重试')
+  }
+}
+
+init()
+</script>
+</body>
+</html>

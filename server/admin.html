@@ -68,6 +68,17 @@
         <button class="ghost" id="logoutBtn">退出</button>
       </div>
     </header>
+    <div class="card">
+      <div class="toolbar" style="margin-bottom:10px">
+        <b>领取批次</b>
+        <span class="muted">群发领取链接，用户自领激活码（并发防撞）</span>
+        <span style="flex:1"></span>
+        <input id="batchCount" type="number" min="1" max="1000" value="100" style="width:80px">
+        <button id="batchBtn">创建批次</button>
+      </div>
+      <div id="batchRows"></div>
+    </div>
+
     <div class="card toolbar">
       <span class="muted">生成数量</span>
       <input id="genCount" type="number" min="1" max="100" value="5" style="width:80px">
@@ -110,7 +121,7 @@ async function api(path, body) {
 }
 
 function showLogin() { $('login').classList.remove('hidden'); $('main').classList.add('hidden'); localStorage.removeItem('admin_session'); session = '' }
-function showMain() { $('login').classList.add('hidden'); $('main').classList.remove('hidden'); load() }
+function showMain() { $('login').classList.add('hidden'); $('main').classList.remove('hidden'); load(); loadBatches() }
 
 let codes = []
 async function load() {
@@ -119,6 +130,47 @@ async function load() {
   const used = codes.filter(c => c.bound).length
   $('stat').textContent = `共 ${codes.length} 个 · 已绑定 ${used} · 未绑定 ${codes.length - used}`
   render()
+}
+
+let batches = []
+async function loadBatches() {
+  const data = await api('/api/admin/batches')
+  batches = data.batches || []
+  $('batchRows').innerHTML = batches.length ? batches.map(b => `
+    <div style="border:1px solid var(--line); border-radius:8px; padding:10px 12px; margin-bottom:8px">
+      <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap">
+        <b>${b.batch}</b>
+        ${b.open ? '<span class="badge free">开放中</span>' : '<span class="badge used">已关闭</span>'}
+        <span class="muted">领取 ${b.claimed}/${b.total} · 已激活 ${b.activated}</span>
+        <span style="flex:1"></span>
+        <button class="ghost" onclick="copyClaimLink('${b.batch}')">复制领取链接</button>
+        <button class="${b.open ? 'danger' : 'ghost'}" onclick="toggleBatch('${b.batch}', ${!b.open})">${b.open ? '关闭' : '重新开放'}</button>
+      </div>
+      <div class="muted" style="margin-top:4px; word-break:break-all">${location.origin}/claim?batch=${b.batch}</div>
+      <details style="margin-top:6px"><summary class="muted">领取明细</summary>
+        <div style="margin-top:6px">${b.records.map(r => `<div class="muted">${r.code} — ${r.claimed_at ? '已领取 ' + fmt(r.claimed_at) : '未领取'}${r.bound ? ' · 已激活 ' + (r.device_name || '') : ''}</div>`).join('') || '<span class="muted">暂无</span>'}</div>
+      </details>
+    </div>`).join('') : '<div class="muted">暂无批次</div>'
+}
+
+window.copyClaimLink = (batch) => {
+  const link = `${location.origin}/claim?batch=${batch}`
+  copyText(link).then(() => toast('已复制领取链接'), () => toast('复制失败，请手动复制：' + link))
+}
+window.toggleBatch = async (batch, open) => {
+  if (!open && !confirm(`确定关闭批次 ${batch} 吗？关闭后用户将无法领取。`)) return
+  await api('/api/admin/batch-toggle', { batch, open })
+  toast(open ? '批次已重新开放' : '批次已关闭'); loadBatches()
+}
+
+$('batchBtn').onclick = async () => {
+  const n = parseInt($('batchCount').value, 10) || 1
+  $('batchBtn').disabled = true
+  try {
+    const data = await api('/api/admin/batch', { count: n })
+    toast(`批次 ${data.batch} 已创建（${n} 个码）`); loadBatches()
+  } catch (e) { toast(e.message) }
+  $('batchBtn').disabled = false
 }
 
 function render() {

@@ -22,6 +22,7 @@ import json
 import os
 import secrets
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Optional
@@ -31,6 +32,8 @@ PORT = int(os.environ.get("ACT_PORT", "14150"))
 TOKEN_DAYS = 3650               # 凭证有效期 10 年，换机走解绑
 
 _cache_key = None
+# 领取互斥锁：单实例部署下保证并发领取不撞码
+CLAIM_LOCK = threading.Lock()
 
 
 class ActivationError(Exception):
@@ -49,20 +52,26 @@ def codes_file() -> Path:
 
 
 def _load() -> dict:
+    """返回 {"codes": {...}, "batches": {...}}，兼容旧格式（无 batches）。"""
     p = codes_file()
     if not p.is_file():
-        return {}
+        return {"codes": {}, "batches": {}}
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return {}
+        return {"codes": {}, "batches": {}}
     codes = data.get("codes")
-    return codes if isinstance(codes, dict) else {}
+    if not isinstance(codes, dict):
+        codes = {}
+    batches = data.get("batches")
+    if not isinstance(batches, dict):
+        batches = {}
+    return {"codes": codes, "batches": batches}
 
 
-def _save(codes: dict) -> None:
+def _save(data: dict) -> None:
     p = codes_file()
-    p.write_text(json.dumps({"codes": codes}, ensure_ascii=False, indent=2),
+    p.write_text(json.dumps(data, ensure_ascii=False, indent=2),
                  encoding="utf-8")
     try:
         p.chmod(0o600)
@@ -189,27 +198,96 @@ def issue_token(code: str, device_id: str) -> str:
     return base64.urlsafe_b64encode(payload).decode().rstrip("=") + "." + _sign(payload)
 
 
-# ---------- 激活码 ----------
+# ---------- 激活码与批次 ----------
 
-def generate_codes(n: int = 1) -> list:
-    codes = _load()
+def generate_codes(n: int = 1, batch: Optional[str] = None) -> list:
+    data = _load()
+    codes = data["codes"]
     made = []
     while len(made) < n:
         raw = secrets.token_hex(8).upper()
         code = "-".join(raw[i:i + 4] for i in range(0, 16, 4))
         if code in codes:
             continue
-        codes[code] = {"created": int(time.time()), "device_id": None,
-                       "device_name": None, "activated_at": None}
+        rec = {"created": int(time.time()), "device_id": None,
+               "device_name": None, "activated_at": None}
+        if batch:
+            rec["batch"] = batch
+        codes[code] = rec
         made.append(code)
-    _save(codes)
+    _save(data)
     return made
+
+
+def create_batch(count: int) -> dict:
+    """创建领取批次：生成 count 个码入池，返回批次信息。批次码 'B'+6位hex。"""
+    batch = "B" + secrets.token_hex(3).upper()
+    data = _load()
+    data["batches"][batch] = {"created": int(time.time()), "open": True, "count": count}
+    _save(data)
+    generate_codes(count, batch=batch)
+    return {"batch": batch, "count": count}
+
+
+def set_batch_open(batch: str, open: bool) -> None:
+    data = _load()
+    b = data["batches"].get((batch or "").strip().upper())
+    if not b:
+        raise ActivationError("批次不存在")
+    b["open"] = bool(open)
+    _save(data)
+
+
+def claim_from_batch(batch: str) -> str:
+    """从批次原子领取一个未领取的激活码（领取即占位，防并发撞码）。"""
+    batch = (batch or "").strip().upper()
+    with CLAIM_LOCK:
+        data = _load()
+        b = data["batches"].get(batch)
+        if not b:
+            raise ActivationError("领取批次无效")
+        if not b.get("open", True):
+            raise ActivationError("该批次已关闭领取")
+        for code, rec in data["codes"].items():
+            if rec.get("batch") == batch and not rec.get("claimed_at") and not rec.get("device_id"):
+                rec["claimed_at"] = int(time.time())
+                _save(data)
+                return code
+        raise ActivationError("该批次已领完")
+
+
+def batch_overview() -> list:
+    """批次列表与领取/绑定进度。"""
+    data = _load()
+    out = []
+    for batch, b in sorted(data["batches"].items(), key=lambda kv: -kv[1]["created"]):
+        records = []
+        for code, rec in data["codes"].items():
+            if rec.get("batch") != batch:
+                continue
+            records.append({
+                "code": code,
+                "claimed_at": rec.get("claimed_at"),
+                "bound": bool(rec.get("device_id")),
+                "device_name": rec.get("device_name"),
+            })
+        records.sort(key=lambda r: (r["claimed_at"] is None, r["claimed_at"] or 0))
+        out.append({
+            "batch": batch,
+            "created": b["created"],
+            "open": b.get("open", True),
+            "total": len(records),
+            "claimed": sum(1 for r in records if r["claimed_at"]),
+            "activated": sum(1 for r in records if r["bound"]),
+            "records": records,
+        })
+    return out
 
 
 def activate(code: str, device_id: str, device_name: str = "") -> str:
     code = (code or "").strip().upper()
-    codes = _load()
-    rec = codes.get(code)
+    data = _load()
+    rec = data["codes"].get(code)
     if not rec:
         raise ActivationError("激活码无效")
     if rec.get("device_id") and rec["device_id"] != device_id:
@@ -217,14 +295,14 @@ def activate(code: str, device_id: str, device_name: str = "") -> str:
     rec["device_id"] = device_id
     rec["device_name"] = (device_name or "").strip()[:64] or None
     rec["activated_at"] = int(time.time())
-    _save(codes)
+    _save(data)
     return issue_token(code, device_id)
 
 
 def unbind(code: str, device_id: Optional[str] = None) -> None:
     code = (code or "").strip().upper()
-    codes = _load()
-    rec = codes.get(code)
+    data = _load()
+    rec = data["codes"].get(code)
     if not rec:
         raise ActivationError("激活码无效")
     if not rec.get("device_id"):
@@ -234,7 +312,7 @@ def unbind(code: str, device_id: Optional[str] = None) -> None:
     rec["device_id"] = None
     rec["device_name"] = None
     rec["activated_at"] = None
-    _save(codes)
+    _save(data)
 
 
 # ---------- HTTP 服务 ----------
@@ -326,6 +404,43 @@ def build_app():
         n = max(1, min(int(count), 100))
         return {"ok": True, "codes": generate_codes(n)}
 
+    @app.post("/api/admin/batch")
+    def admin_batch_api(count: int = Body(..., embed=True),
+                        _a: None = Depends(require_admin)) -> dict:
+        n = max(1, min(int(count), 1000))
+        return {"ok": True, **create_batch(n)}
+
+    @app.post("/api/admin/batch-toggle")
+    def admin_batch_toggle_api(batch: str = Body(..., embed=True),
+                               open: bool = Body(..., embed=True),
+                               _a: None = Depends(require_admin)) -> dict:
+        try:
+            set_batch_open(batch, open)
+        except ActivationError as e:
+            raise HTTPException(404, str(e))
+        return {"ok": True}
+
+    @app.get("/api/admin/batches")
+    def admin_batches(request: Request) -> dict:
+        require_admin(request)
+        return {"ok": True, "batches": batch_overview()}
+
+    @app.post("/api/claim")
+    def claim_api(batch: str = Body(..., embed=True)) -> dict:
+        """从批次领取激活码（原子占位，并发安全）。"""
+        try:
+            code = claim_from_batch(batch)
+        except ActivationError as e:
+            msg = str(e)
+            status = 404 if "无效" in msg else (403 if "关闭" in msg else 410)
+            raise HTTPException(status, msg)
+        return {"ok": True, "code": code}
+
+    @app.get("/claim")
+    def claim_page() -> Response:
+        html = (Path(__file__).parent / "claim.html").read_text(encoding="utf-8")
+        return Response(html, media_type="text/html")
+
     @app.get("/admin")
     def admin_page() -> Response:
         html = (Path(__file__).parent / "admin.html").read_text(encoding="utf-8")
@@ -334,13 +449,15 @@ def build_app():
     @app.get("/api/admin/codes")
     def admin_codes(request: Request) -> dict:
         require_admin(request)
-        codes = _load()
+        data = _load()
         out = []
-        for code in sorted(codes):
-            rec = codes[code]
+        for code in sorted(data["codes"]):
+            rec = data["codes"][code]
             out.append({"code": code, "bound": bool(rec.get("device_id")),
                         "device_name": rec.get("device_name"),
-                        "activated_at": rec.get("activated_at")})
+                        "activated_at": rec.get("activated_at"),
+                        "batch": rec.get("batch"),
+                        "claimed_at": rec.get("claimed_at")})
         return {"ok": True, "codes": out}
 
     return app
@@ -355,12 +472,31 @@ def _cli(argv: list) -> int:
         for c in generate_codes(n):
             print(c)
     elif cmd == "list":
-        codes = _load()
-        for code in sorted(codes):
-            rec = codes[code]
+        data = _load()
+        for code in sorted(data["codes"]):
+            rec = data["codes"][code]
             bound = rec.get("device_id")
             state = f"已绑定 {rec.get('device_name') or bound[:12]}…" if bound else "未绑定"
+            if rec.get("batch"):
+                state += f"  [批次 {rec['batch']}]"
             print(f"{code}  {state}")
+    elif cmd == "batch":
+        if len(argv) < 2:
+            print("用法: batch COUNT", file=sys.stderr)
+            return 1
+        info = create_batch(max(1, min(int(argv[1]), 1000)))
+        print(f"批次 {info['batch']} 已创建（{info['count']} 个码）")
+        print(f"领取链接: http://0.0.0.0:{PORT}/claim?batch={info['batch']}")
+    elif cmd == "batches":
+        for b in batch_overview():
+            state = "开放中" if b["open"] else "已关闭"
+            print(f"{b['batch']}  {state}  领取 {b['claimed']}/{b['total']}  已激活 {b['activated']}")
+    elif cmd == "batch-open" or cmd == "batch-close":
+        if len(argv) < 2:
+            print(f"用法: {cmd} BATCH", file=sys.stderr)
+            return 1
+        set_batch_open(argv[1], cmd == "batch-open")
+        print(f"批次 {argv[1].strip().upper()} 已{'开放' if cmd == 'batch-open' else '关闭'}")
     elif cmd == "unbind":
         if len(argv) < 2:
             print("用法: unbind CODE", file=sys.stderr)
