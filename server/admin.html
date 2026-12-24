@@ -143,10 +143,10 @@ async function loadBatches() {
         ${b.open ? '<span class="badge free">开放中</span>' : '<span class="badge used">已关闭</span>'}
         <span class="muted">领取 ${b.claimed}/${b.total} · 已激活 ${b.activated}</span>
         <span style="flex:1"></span>
-        <button class="ghost" onclick="copyClaimLink('${b.batch}')">复制领取链接</button>
-        <button class="${b.open ? 'danger' : 'ghost'}" onclick="toggleBatch('${b.batch}', ${!b.open})">${b.open ? '关闭' : '重新开放'}</button>
+        ${b.open ? `<button class="ghost" onclick="copyClaimLink('${b.batch}')">复制领取链接</button>
+        <button class="danger" onclick="toggleBatch('${b.batch}', false)">关闭</button>` : `<button class="danger" onclick="deleteBatch('${b.batch}')">删除批次</button>`}
       </div>
-      <div class="muted" style="margin-top:4px; word-break:break-all">${location.origin}/claim?batch=${b.batch}</div>
+      ${b.open ? `<div class="muted" style="margin-top:4px; word-break:break-all">${location.origin}/claim?batch=${b.batch}</div>` : ''}
       <details style="margin-top:6px"><summary class="muted">领取明细</summary>
         <div style="margin-top:6px">${b.records.map(r => `<div class="muted">${r.code} — ${r.claimed_at ? '已领取 ' + fmt(r.claimed_at) + (r.claimed_by ? ' · 领取人 ' + r.claimed_by : '') : '未领取'}${r.bound ? ' · 已激活 ' + (r.device_name || '') : ''}</div>`).join('') || '<span class="muted">暂无</span>'}</div>
       </details>
@@ -158,9 +158,14 @@ window.copyClaimLink = (batch) => {
   copyText(link).then(() => toast('已复制领取链接'), () => toast('复制失败，请手动复制：' + link))
 }
 window.toggleBatch = async (batch, open) => {
-  if (!open && !confirm(`确定关闭批次 ${batch} 吗？关闭后用户将无法领取。`)) return
+  if (!open && !confirm(`确定关闭批次 ${batch} 吗？关闭后用户将无法领取（已领取的码仍可激活）。`)) return
   await api('/api/admin/batch-toggle', { batch, open })
   toast(open ? '批次已重新开放' : '批次已关闭'); loadBatches()
+}
+window.deleteBatch = async (batch) => {
+  if (!confirm(`确定删除批次 ${batch} 吗？批次内未领取的码将一并删除，已领取的码保留（激活不受影响）。`)) return
+  const r = await api('/api/admin/batch-delete', { batch })
+  toast(`批次已删除（清除 ${r.removed} 个未领取的码）`); loadBatches()
 }
 
 $('batchBtn').onclick = async () => {

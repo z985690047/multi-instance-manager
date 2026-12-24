@@ -257,6 +257,26 @@ def claim_from_batch(batch: str, name: str = "") -> str:
         raise ActivationError("该批次已领完")
 
 
+def delete_batch(batch: str) -> int:
+    """删除已关闭批次：移除批次记录及其中未领取的码；已领取的码保留（激活不受影响）。"""
+    batch = (batch or "").strip().upper()
+    with CLAIM_LOCK:
+        data = _load()
+        b = data["batches"].get(batch)
+        if not b:
+            raise ActivationError("批次不存在")
+        if b.get("open", True):
+            raise ActivationError("请先关闭批次再删除")
+        removed = 0
+        for code in [c for c, r in data["codes"].items()
+                     if r.get("batch") == batch and not r.get("claimed_at") and not r.get("device_id")]:
+            del data["codes"][code]
+            removed += 1
+        del data["batches"][batch]
+        _save(data)
+        return removed
+
+
 def batch_overview() -> list:
     """批次列表与领取/绑定进度。"""
     data = _load()
@@ -421,6 +441,15 @@ def build_app():
         except ActivationError as e:
             raise HTTPException(404, str(e))
         return {"ok": True}
+
+    @app.post("/api/admin/batch-delete")
+    def admin_batch_delete_api(batch: str = Body(..., embed=True),
+                               _a: None = Depends(require_admin)) -> dict:
+        try:
+            removed = delete_batch(batch)
+        except ActivationError as e:
+            raise HTTPException(400, str(e))
+        return {"ok": True, "removed": removed}
 
     @app.get("/api/admin/batches")
     def admin_batches(request: Request) -> dict:
