@@ -1,4 +1,4 @@
-import { app, ipcMain, net, shell } from 'electron'
+import { app, BrowserWindow, ipcMain, net, shell } from 'electron'
 import { autoUpdater } from 'electron-updater'
 import { appendFileSync, createWriteStream, renameSync, rmSync, statSync } from 'node:fs'
 import { createHash } from 'node:crypto'
@@ -320,14 +320,26 @@ export class UpdateManager {
     if (IS_WIN && this.snap.status === 'downloaded') {
       this.log('quitAndInstall')
       app.isQuitting = true
+      // quitAndInstall 会先拉起 NSIS 静默安装器再退出应用；安装器启动后立刻做
+      // 「应用是否在运行」检查，应用退出太慢（主窗口挂多个 WebContentsView，
+      // 关闭耗时）会触发安装器静默中止——表现是点了没反应，手动退出后才装上。
+      // 先立即销毁全部窗口（绕过「隐藏到托盘」的 close 拦截），让应用在安装器
+      // 检查前就退出，消除竞态。
+      const wins = BrowserWindow.getAllWindows()
+      this.log(`destroy ${wins.length} window(s) before install`)
+      for (const w of wins) {
+        if (!w.isDestroyed()) w.destroy()
+      }
       autoUpdater.quitAndInstall(true, true)
       return
     }
     if (!IS_WIN && this.snap.status === 'ready' && this.dmgPath) {
       this.log(`open dmg: ${this.dmgPath}`)
       void shell.openPath(this.dmgPath)
-      // 安装包已交付用户，回到空闲态；新装完成后重启即新版本
+      // 安装包已交付用户，打开 dmg 后自动退出应用；拖拽覆盖安装后重新打开即新版本
       this.set({ status: 'idle', latest: null, notes: null, received: 0, total: 0, error: null })
+      app.isQuitting = true
+      setTimeout(() => app.quit(), 1500) // 给 Finder 挂载 dmg 留一点时间
     }
   }
 }
