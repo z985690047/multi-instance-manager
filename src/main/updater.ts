@@ -85,6 +85,8 @@ export class UpdateManager {
   private emit: (snap: UpdateSnapshot) => void
   private snap: UpdateSnapshot
   private timer: NodeJS.Timeout | null = null
+  /** 启动首查失败后的重试定时器（网络未就绪时自动检查是静默的，需重试到查到为止） */
+  private startupRetry: NodeJS.Timeout | null = null
   private manifest: UpdateManifest | null = null
   /** 清单/检查请求进行中标记（防并发） */
   private checking = false
@@ -127,14 +129,34 @@ export class UpdateManager {
     }
   }
 
-  /** 启动定时检查：30 秒首查 + 每 6 小时；仅打包环境生效（dev 手动检查可用） */
+  /** 启动定时检查：30 秒首查（失败按 90s/4min/10min 重试）+ 每 6 小时兜底；仅打包环境生效 */
   startSchedule(): void {
     if (!app.isPackaged || this.timer) return
-    setTimeout(() => void this.check(false), FIRST_CHECK_DELAY_MS)
     this.timer = setInterval(() => void this.check(false), CHECK_INTERVAL_MS)
+    // 自动检查失败静默（用户无感），刚启动 30 秒时网络可能未就绪，需重试，
+    // 否则首查失败后要等 6 小时才能感知到期间发布的新版本
+    const delays = [FIRST_CHECK_DELAY_MS, 90_000, 240_000, 600_000]
+    let i = 0
+    const run = (): void => {
+      void this.check(false).then((snap) => {
+        if (snap.status !== 'idle' && snap.status !== 'error') {
+          this.clearStartupRetry()
+          return
+        }
+        i++
+        if (i < delays.length) this.startupRetry = setTimeout(run, delays[i] - delays[i - 1])
+      })
+    }
+    this.startupRetry = setTimeout(run, delays[0])
+  }
+
+  private clearStartupRetry(): void {
+    if (this.startupRetry) clearTimeout(this.startupRetry)
+    this.startupRetry = null
   }
 
   stopSchedule(): void {
+    this.clearStartupRetry()
     if (this.timer) clearInterval(this.timer)
     this.timer = null
   }
