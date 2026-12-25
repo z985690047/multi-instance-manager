@@ -314,7 +314,7 @@ $('loginBtn').onclick = async () => {
   const username = $('user').value.trim(), password = $('pwd').value
   if (!username || !password) return toast('请输入账号和密码')
   try {
-    const data = await fetch('/api/admin/login', {
+    const data = await fetch('api/admin/login', {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ username, password })
     }).then((r) => r.json())

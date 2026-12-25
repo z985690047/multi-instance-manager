@@ -103,3 +103,30 @@ NAS 同机其他业务（不要动）：
 - 18899 站点的 `location /` 代理 8129（ai_video_workbench）
 
 更新源仅占用 `/updates/` 前缀，出问题时先 `nginx -t` 确认语法，再确认是否误改了其他 location。
+
+## 7. 老服务器（阿里云，激活服务过渡期）
+
+激活服务原部署机器，2026-12-25 已迁至 NAS（见上表）。过渡期继续运行，服务存量 0.2.0 客户端（内置旧地址）；发新版让用户完成升级、并按 `server/ADMIN.md`「最终切换」并库后即可关停释放。
+
+| 项 | 值 |
+|---|---|
+| 主机 | `47.106.72.238` |
+| SSH | `root@47.106.72.238`（默认 22 端口，密码登录） |
+| 密码 | `J#ZnFEBLPL5L9Jh=*sLz@EnCU%aGMKpQ` |
+| 服务 | systemd 单元 `activation-server`，监听 `0.0.0.0:14150`（HTTP） |
+| 目录 | 服务 `/opt/activation-server`，数据 `/opt/activation-server/data/`（activations.json + 签名私钥等） |
+
+```bash
+# 交互式登录
+ssh root@47.106.72.238
+
+# 服务运维
+systemctl status activation-server
+journalctl -u activation-server -n 50
+
+# 如需给老服务器同步部署修复（本机执行，密码属敏感信息，不要提交到公开仓库）
+cd server && DEPLOY_PASS='J#ZnFEBLPL5L9Jh=*sLz@EnCU%aGMKpQ' ./deploy.sh
+
+# 最终切换：关停老服务（并库完成后）
+ssh root@47.106.72.238 'systemctl disable --now activation-server'
+```
