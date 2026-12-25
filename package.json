@@ -1,6 +1,6 @@
 {
   "name": "doubao-multi-manager",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "豆包多账号多开管理器",
   "main": "out/main/index.js",
   "scripts": {
