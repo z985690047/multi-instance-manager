@@ -32,8 +32,9 @@ PORT = int(os.environ.get("ACT_PORT", "14150"))
 TOKEN_DAYS = 3650               # 凭证有效期 10 年，换机走解绑
 
 _cache_key = None
-# 领取互斥锁：单实例部署下保证并发领取不撞码
-CLAIM_LOCK = threading.Lock()
+# 数据互斥锁：所有对 activations.json 的读-改-写必须串行，
+# 否则并发激活会互相覆盖导致绑定记录丢失
+DATA_LOCK = threading.Lock()
 
 
 class ActivationError(Exception):
@@ -59,7 +60,8 @@ def _load() -> dict:
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return {"codes": {}, "batches": {}}
+        # 数据文件存在但损坏：拒绝服务，防止空数据被写回扩散
+        raise RuntimeError(f"激活数据文件损坏: {p}")
     codes = data.get("codes")
     if not isinstance(codes, dict):
         codes = {}
@@ -71,8 +73,10 @@ def _load() -> dict:
 
 def _save(data: dict) -> None:
     p = codes_file()
-    p.write_text(json.dumps(data, ensure_ascii=False, indent=2),
-                 encoding="utf-8")
+    tmp = p.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2),
+                   encoding="utf-8")
+    os.replace(tmp, p)              # 原子替换，避免并发/中断写坏文件
     try:
         p.chmod(0o600)
     except OSError:
@@ -239,42 +243,40 @@ def set_batch_open(batch: str, open: bool) -> None:
 
 
 def claim_from_batch(batch: str, name: str = "") -> str:
-    """从批次原子领取一个未领取的激活码（领取即占位，防并发撞码）。"""
+    """从批次领取一个未领取的激活码（须持 DATA_LOCK 调用）。"""
     batch = (batch or "").strip().upper()
-    with CLAIM_LOCK:
-        data = _load()
-        b = data["batches"].get(batch)
-        if not b:
-            raise ActivationError("领取批次无效")
-        if not b.get("open", True):
-            raise ActivationError("该批次已关闭领取")
-        for code, rec in data["codes"].items():
-            if rec.get("batch") == batch and not rec.get("claimed_at") and not rec.get("device_id"):
-                rec["claimed_at"] = int(time.time())
-                rec["claimed_by"] = (name or "").strip()[:32] or None
-                _save(data)
-                return code
-        raise ActivationError("该批次已领完")
+    data = _load()
+    b = data["batches"].get(batch)
+    if not b:
+        raise ActivationError("领取批次无效")
+    if not b.get("open", True):
+        raise ActivationError("该批次已关闭领取")
+    for code, rec in data["codes"].items():
+        if rec.get("batch") == batch and not rec.get("claimed_at") and not rec.get("device_id"):
+            rec["claimed_at"] = int(time.time())
+            rec["claimed_by"] = (name or "").strip()[:32] or None
+            _save(data)
+            return code
+    raise ActivationError("该批次已领完")
 
 
 def delete_batch(batch: str) -> int:
-    """删除已关闭批次：移除批次记录及其中未领取的码；已领取的码保留（激活不受影响）。"""
+    """删除已关闭批次（须持 DATA_LOCK 调用）：移除批次记录及其中未领取的码；已领取的码保留。"""
     batch = (batch or "").strip().upper()
-    with CLAIM_LOCK:
-        data = _load()
-        b = data["batches"].get(batch)
-        if not b:
-            raise ActivationError("批次不存在")
-        if b.get("open", True):
-            raise ActivationError("请先关闭批次再删除")
-        removed = 0
-        for code in [c for c, r in data["codes"].items()
-                     if r.get("batch") == batch and not r.get("claimed_at") and not r.get("device_id")]:
-            del data["codes"][code]
-            removed += 1
-        del data["batches"][batch]
-        _save(data)
-        return removed
+    data = _load()
+    b = data["batches"].get(batch)
+    if not b:
+        raise ActivationError("批次不存在")
+    if b.get("open", True):
+        raise ActivationError("请先关闭批次再删除")
+    removed = 0
+    for code in [c for c, r in data["codes"].items()
+                 if r.get("batch") == batch and not r.get("claimed_at") and not r.get("device_id")]:
+        del data["codes"][code]
+        removed += 1
+    del data["batches"][batch]
+    _save(data)
+    return removed
 
 
 def batch_overview() -> list:
@@ -362,8 +364,8 @@ def build_app():
     def verify_api(req: VerifyReq) -> dict:
         """客户端启动校验：激活码必须仍绑定在该设备上（解绑立即失效）。"""
         code = (req.code or "").strip().upper()
-        codes = _load()
-        rec = codes.get(code)
+        data = _load()
+        rec = data["codes"].get(code)
         if not rec:
             raise HTTPException(404, "激活码无效")
         if not rec.get("device_id") or rec["device_id"] != req.device_id.strip():
@@ -394,7 +396,8 @@ def build_app():
         if not req.code.strip() or not req.device_id.strip():
             raise HTTPException(400, "参数不完整")
         try:
-            token = activate(req.code, req.device_id.strip(), req.device_name)
+            with DATA_LOCK:
+                token = activate(req.code, req.device_id.strip(), req.device_name)
         except ActivationError as e:
             msg = str(e)
             status = 403 if "已绑定其他设备" in msg else (404 if "无效" in msg else 400)
@@ -404,7 +407,8 @@ def build_app():
     @app.post("/api/unbind")
     def unbind_api(req: UnbindReq) -> dict:
         try:
-            unbind(req.code, req.device_id.strip())
+            with DATA_LOCK:
+                unbind(req.code, req.device_id.strip())
         except ActivationError as e:
             msg = str(e)
             status = 404 if "无效" in msg else 403
@@ -415,7 +419,8 @@ def build_app():
     def admin_unbind_api(code: str = Body(..., embed=True),
                          _a: None = Depends(require_admin)) -> dict:
         try:
-            unbind(code)
+            with DATA_LOCK:
+                unbind(code)
         except ActivationError as e:
             raise HTTPException(404 if "无效" in str(e) else 400, str(e))
         return {"ok": True}
@@ -424,20 +429,25 @@ def build_app():
     def admin_gen_api(count: int = Body(..., embed=True),
                       _a: None = Depends(require_admin)) -> dict:
         n = max(1, min(int(count), 100))
-        return {"ok": True, "codes": generate_codes(n)}
+        with DATA_LOCK:
+            made = generate_codes(n)
+        return {"ok": True, "codes": made}
 
     @app.post("/api/admin/batch")
     def admin_batch_api(count: int = Body(..., embed=True),
                         _a: None = Depends(require_admin)) -> dict:
         n = max(1, min(int(count), 1000))
-        return {"ok": True, **create_batch(n)}
+        with DATA_LOCK:
+            info = create_batch(n)
+        return {"ok": True, **info}
 
     @app.post("/api/admin/batch-toggle")
     def admin_batch_toggle_api(batch: str = Body(..., embed=True),
                                open: bool = Body(..., embed=True),
                                _a: None = Depends(require_admin)) -> dict:
         try:
-            set_batch_open(batch, open)
+            with DATA_LOCK:
+                set_batch_open(batch, open)
         except ActivationError as e:
             raise HTTPException(404, str(e))
         return {"ok": True}
@@ -446,7 +456,8 @@ def build_app():
     def admin_batch_delete_api(batch: str = Body(..., embed=True),
                                _a: None = Depends(require_admin)) -> dict:
         try:
-            removed = delete_batch(batch)
+            with DATA_LOCK:
+                removed = delete_batch(batch)
         except ActivationError as e:
             raise HTTPException(400, str(e))
         return {"ok": True, "removed": removed}
@@ -462,11 +473,12 @@ def build_app():
 
     @app.post("/api/claim")
     def claim_api(req: ClaimReq) -> dict:
-        """从批次领取激活码（原子占位，并发安全）。"""
+        """从批次领取激活码（DATA_LOCK 串行占位，并发安全）。"""
         if not req.name.strip():
             raise HTTPException(400, "请填写领取人姓名")
         try:
-            code = claim_from_batch(req.batch, req.name)
+            with DATA_LOCK:
+                code = claim_from_batch(req.batch, req.name)
         except ActivationError as e:
             msg = str(e)
             status = 404 if "无效" in msg else (403 if "关闭" in msg else 410)
