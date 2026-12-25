@@ -1,0 +1,17 @@
+[Unit]
+Description=豆包多开管理器激活服务（NAS，nginx /activation/ 反代）
+After=network.target
+
+[Service]
+Type=simple
+User=deeplearning
+WorkingDirectory=/home/deeplearning/activation-server
+Environment=ACT_PORT=14260
+Environment=ACT_HOST=127.0.0.1
+Environment=ACT_DATA_DIR=/home/deeplearning/activation-server/data
+ExecStart=/home/deeplearning/activation-server/venv/bin/python main.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

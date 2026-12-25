@@ -143,7 +143,7 @@ $('claimBtn').onclick = async () => {
   $('claimBtn').disabled = true
   $('error').textContent = ''
   try {
-    const res = await fetch('/api/claim', {
+    const res = await fetch('api/claim', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ batch, name })

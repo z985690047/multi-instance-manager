@@ -183,7 +183,7 @@ function showMain() { $('login').classList.add('hidden'); $('main').classList.re
 
 let codes = []
 async function load() {
-  const data = await api('/api/admin/codes')
+  const data = await api('api/admin/codes')
   codes = data.codes || []
   const used = codes.filter(c => c.bound).length
   $('stat').textContent = `共 ${codes.length} 个 · 已绑定 ${used} · 未绑定 ${codes.length - used}`
@@ -192,7 +192,7 @@ async function load() {
 
 let batches = []
 async function loadBatches() {
-  const data = await api('/api/admin/batches')
+  const data = await api('api/admin/batches')
   batches = data.batches || []
   $('batchRows').innerHTML = batches.length ? batches.map(b => `
     <div class="batch-item ${b.open ? 'open' : ''}">
@@ -204,25 +204,29 @@ async function loadBatches() {
         ${b.open ? `<button class="ghost" onclick="copyClaimLink('${b.batch}')">复制领取链接</button>
         <button class="danger" onclick="toggleBatch('${b.batch}', false)">关闭</button>` : `<button class="danger" onclick="deleteBatch('${b.batch}')">删除批次</button>`}
       </div>
-      ${b.open ? `<div class="muted" style="margin-top:4px; word-break:break-all">${location.origin}/claim?batch=${b.batch}</div>` : ''}
+      ${b.open ? `<div class="muted" style="margin-top:4px; word-break:break-all">${claimLink(b.batch)}</div>` : ''}
       <details><summary class="muted">领取明细</summary>
         <div style="margin-top:6px">${b.records.map(r => `<div class="muted rec">${r.code} — ${r.claimed_at ? '已领取 ' + fmt(r.claimed_at) + (r.claimed_by ? ' · 领取人 ' + r.claimed_by : '') : '未领取'}${r.bound ? ' · 已激活 ' + (r.device_name || '') : ''}</div>`).join('') || '<span class="muted">暂无</span>'}</div>
       </details>
     </div>`).join('') : '<div class="muted">暂无批次</div>'
 }
 
+/** 领取链接：跟随当前页面路径（根路径部署= /claim?…，子路径部署= /<前缀>/claim?…） */
+const claimLink = (batch) =>
+  `${location.origin}${location.pathname.replace(/\/admin\/?$/, '/')}claim?batch=${batch}`
+
 window.copyClaimLink = (batch) => {
-  const link = `${location.origin}/claim?batch=${batch}`
+  const link = claimLink(batch)
   copyText(link).then(() => toast('已复制领取链接'), () => toast('复制失败，请手动复制：' + link))
 }
 window.toggleBatch = async (batch, open) => {
   if (!open && !confirm(`确定关闭批次 ${batch} 吗？关闭后用户将无法领取（已领取的码仍可激活）。`)) return
-  await api('/api/admin/batch-toggle', { batch, open })
+  await api('api/admin/batch-toggle', { batch, open })
   toast(open ? '批次已重新开放' : '批次已关闭'); loadBatches()
 }
 window.deleteBatch = async (batch) => {
   if (!confirm(`确定删除批次 ${batch} 吗？批次内未领取的码将一并删除，已领取的码保留（激活不受影响）。`)) return
-  const r = await api('/api/admin/batch-delete', { batch })
+  const r = await api('api/admin/batch-delete', { batch })
   toast(`批次已删除（清除 ${r.removed} 个未领取的码）`); loadBatches()
 }
 
@@ -230,7 +234,7 @@ $('batchBtn').onclick = async () => {
   const n = parseInt($('batchCount').value, 10) || 1
   $('batchBtn').disabled = true
   try {
-    const data = await api('/api/admin/batch', { count: n })
+    const data = await api('api/admin/batch', { count: n })
     toast(`批次 ${data.batch} 已创建（${n} 个码）`); loadBatches()
   } catch (e) { toast(e.message) }
   $('batchBtn').disabled = false
@@ -302,7 +306,7 @@ window.copyCode = (code) => {
 }
 window.doUnbind = async (code) => {
   if (!confirm(`确定解绑 ${code} 吗？该设备下次使用需重新激活。`)) return
-  await api('/api/admin/unbind', { code })
+  await api('api/admin/unbind', { code })
   toast('已解绑 ' + code); load()
 }
 
@@ -328,7 +332,7 @@ $('genBtn').onclick = async () => {
   const n = parseInt($('genCount').value, 10) || 1
   $('genBtn').disabled = true
   try {
-    const data = await api('/api/admin/gen', { count: n })
+    const data = await api('api/admin/gen', { count: n })
     $('newcodes').classList.remove('hidden')
     $('newcodes').innerHTML = '新生成：<br>' + data.codes.join('<br>')
     toast(`已生成 ${data.codes.length} 个激活码`); load()
@@ -336,7 +340,7 @@ $('genBtn').onclick = async () => {
   $('genBtn').disabled = false
 }
 
-if (session) { api('/api/admin/codes').then(showMain).catch(() => showLogin()) } else showLogin()
+if (session) { api('api/admin/codes').then(showMain).catch(() => showLogin()) } else showLogin()
 </script>
 </body>
 </html>

@@ -146,8 +146,11 @@ export class AccountStore {
 
 export type NamingMode = 'filename' | 'prefix' | 'dated' | 'custom'
 
+/** 历史版本内置的激活服务地址（阿里云，过渡期仍在运行；发新版后用户逐步迁移） */
+export const AUTH_SERVER_LEGACY = 'http://47.106.72.238:14150'
+
 /** 登录服务器默认地址（登录页可在「服务器设置」里改，改完持久化到 settings.json） */
-export const AUTH_SERVER_DEFAULT = 'http://47.106.72.238:14150'
+export const AUTH_SERVER_DEFAULT = 'https://nas.hnluchuan.com:18899/activation'
 
 export interface NamingSettings {
   mode: NamingMode
@@ -196,6 +199,15 @@ function sanitizeNotifyProjects(raw: unknown): Record<string, string[]> {
   return out
 }
 
+/**
+ * 解析持久化的激活服务器地址：未设置或仍是历史默认地址（老版本写入的）时，
+ * 跟随新默认地址完成静默迁移；用户手动改成过其他地址则保留其选择。
+ */
+function resolveAuthServerUrl(raw: unknown): string {
+  const v = typeof raw === 'string' ? raw.trim() : ''
+  return !v || v === AUTH_SERVER_LEGACY ? AUTH_SERVER_DEFAULT : v
+}
+
 /** 全局应用设置：settings.json 单文件持久化（同步文件命名规则 + 快捷短语填入规则） */
 export class SettingsStore {
   private file: string
@@ -222,8 +234,7 @@ export class SettingsStore {
           autoSend: ph?.autoSend === true
         },
         auth: {
-          serverUrl:
-            typeof au?.serverUrl === 'string' && au.serverUrl.trim() ? au.serverUrl.trim() : AUTH_SERVER_DEFAULT
+          serverUrl: resolveAuthServerUrl(au?.serverUrl)
         },
         notifyAll: raw?.notifyAll !== false,
         notifyProjects: sanitizeNotifyProjects(raw?.notifyProjects)

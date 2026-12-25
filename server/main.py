@@ -573,4 +573,4 @@ if __name__ == "__main__":
     if len(sys.argv) > 1:
         sys.exit(_cli(sys.argv[1:]))
     import uvicorn
-    uvicorn.run(build_app(), host="0.0.0.0", port=PORT)
+    uvicorn.run(build_app(), host=os.environ.get("ACT_HOST", "0.0.0.0"), port=PORT)
