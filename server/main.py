@@ -494,7 +494,8 @@ def build_app():
                         "device_name": rec.get("device_name"),
                         "activated_at": rec.get("activated_at"),
                         "batch": rec.get("batch"),
-                        "claimed_at": rec.get("claimed_at")})
+                        "claimed_at": rec.get("claimed_at"),
+                        "claimed_by": rec.get("claimed_by")})
         return {"ok": True, "codes": out}
 
     return app

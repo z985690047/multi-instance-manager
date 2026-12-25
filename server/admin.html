@@ -84,15 +84,20 @@
       <input id="genCount" type="number" min="1" max="100" value="5" style="width:80px">
       <button id="genBtn">生成激活码</button>
       <span style="flex:1"></span>
-      <input id="search" type="text" placeholder="搜索激活码 / 设备" style="width:200px">
+      <input id="search" type="text" placeholder="搜索激活码 / 设备 / 领取人" style="width:200px">
       <button class="ghost" id="refreshBtn">刷新</button>
     </div>
     <div class="card" style="padding:8px 16px">
       <table>
-        <thead><tr><th style="width:32%">激活码</th><th>状态</th><th>绑定设备</th><th>激活时间</th><th style="width:150px"></th></tr></thead>
+        <thead><tr><th style="width:26%">激活码</th><th>状态</th><th>领取人</th><th>绑定设备</th><th id="timeTh" onclick="toggleSort()" style="cursor:pointer;user-select:none">激活时间 <span id="sortArrow"></span></th><th style="width:150px">操作</th></tr></thead>
         <tbody id="rows"></tbody>
       </table>
       <div class="muted" id="empty" style="padding:20px 0;text-align:center">暂无激活码</div>
+      <div id="pager" style="display:none; align-items:center; gap:10px; padding-top:10px">
+        <button class="ghost" id="prevBtn">上一页</button>
+        <span class="muted" id="pageInfo"></span>
+        <button class="ghost" id="nextBtn">下一页</button>
+      </div>
     </div>
     <div class="newcodes hidden" id="newcodes"></div>
   </div>
@@ -178,15 +183,28 @@ $('batchBtn').onclick = async () => {
   $('batchBtn').disabled = false
 }
 
+const PAGE_SIZE = 20
+let page = 1
+let timeSortAsc = false          // 默认最新激活在前
+window.toggleSort = () => { timeSortAsc = !timeSortAsc; page = 1; render() }
+
 function render() {
+  $('sortArrow').textContent = timeSortAsc ? '↑' : '↓'
   const q = $('search').value.trim().toLowerCase()
   const list = codes.filter(c => !q || c.code.toLowerCase().includes(q) ||
-    (c.device_name || '').toLowerCase().includes(q))
+    (c.device_name || '').toLowerCase().includes(q) ||
+    (c.claimed_by || '').toLowerCase().includes(q))
+    .sort((a, b) => (a.activated_at || 0) - (b.activated_at || 0))
+  if (!timeSortAsc) list.reverse()
+  const pages = Math.max(1, Math.ceil(list.length / PAGE_SIZE))
+  page = Math.min(Math.max(1, page), pages)
+  const slice = list.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)
   $('empty').style.display = list.length ? 'none' : 'block'
-  $('rows').innerHTML = list.map(c => `
+  $('rows').innerHTML = slice.map(c => `
     <tr>
       <td><code class="code">${c.code}</code></td>
       <td>${c.bound ? '<span class="badge used">已绑定</span>' : '<span class="badge free">未绑定</span>'}</td>
+      <td>${c.claimed_by || '—'}</td>
       <td>${c.bound ? (c.device_name || '未知设备') : '—'}</td>
       <td class="muted">${fmt(c.activated_at)}</td>
       <td>
@@ -194,7 +212,14 @@ function render() {
         ${c.bound ? `<button class="danger" onclick="doUnbind('${c.code}')">解绑</button>` : ''}
       </td>
     </tr>`).join('')
+  const pager = $('pager')
+  pager.style.display = list.length > PAGE_SIZE ? 'flex' : 'none'
+  $('pageInfo').textContent = `第 ${page} / ${pages} 页 · 共 ${list.length} 条`
+  $('prevBtn').disabled = page <= 1
+  $('nextBtn').disabled = page >= pages
 }
+$('prevBtn').onclick = () => { page--; render() }
+$('nextBtn').onclick = () => { page++; render() }
 
 // HTTP 环境下 navigator.clipboard 不可用（仅 HTTPS/localhost），降级用 execCommand
 function copyText(text) {
@@ -239,7 +264,7 @@ $('loginBtn').onclick = async () => {
 $('pwd').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('loginBtn').click() })
 $('logoutBtn').onclick = showLogin
 $('refreshBtn').onclick = () => load().catch(e => toast(e.message))
-$('search').addEventListener('input', render)
+$('search').addEventListener('input', () => { page = 1; render() })
 $('genBtn').onclick = async () => {
   const n = parseInt($('genCount').value, 10) || 1
   $('genBtn').disabled = true
