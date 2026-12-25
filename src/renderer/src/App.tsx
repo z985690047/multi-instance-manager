@@ -32,6 +32,19 @@ function fmtBytes(n: number): string {
   return `${v.toFixed(v >= 100 || i === 0 ? 0 : 1)} ${units[i]}`
 }
 
+/** 产物时间显示：当天只显示时分；更早的补上「月日 时分」 */
+function fmtTime(t: number): string {
+  const d = new Date(t)
+  const now = new Date()
+  const p = (n: number): string => String(n).padStart(2, '0')
+  const hm = `${p(d.getHours())}:${p(d.getMinutes())}`
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate()
+  return sameDay ? hm : `${p(d.getMonth() + 1)}-${p(d.getDate())} ${hm}`
+}
+
 /** 产物按生成时间倒序（最新在前），避免到达先后影响排序 */
 function sortArtifacts(list: ArtifactItem[]): ArtifactItem[] {
   return [...list].sort((a, b) => b.time - a.time)
@@ -92,11 +105,13 @@ function VideoThumb({
   src,
   name,
   time,
+  project,
   onOpen
 }: {
   src: string
   name: string
   time: string
+  project?: string
   onOpen: () => void
 }) {
   const [failed, setFailed] = useState(false)
@@ -153,7 +168,34 @@ function VideoThumb({
         />
       )}
       <span className="play">▶</span>
+      {project && <span className="art-proj">{project}</span>}
       <span className="art-time">{time}</span>
+    </div>
+  )
+}
+
+/**
+ * 图片卡片缩略图：依次尝试 thumb（主进程 base64）→ thumbSrc（接口短链）→ url（签名直链）。
+ * 单个来源失败自动降级到下一个（短链可能因无 Cookie 失败，签名直链公开可访问）；
+ * 全部失败才显示「无法预览」。媒体通道产物只有签名 URL，此前永远停在「图片加载中…」。
+ */
+function ImageThumb({ a, onOpen }: { a: ArtifactItem; onOpen: () => void }) {
+  const chain = [a.thumb, a.thumbSrc, a.url].filter((s): s is string => !!s)
+  const chainKey = chain.join('\u0000')
+  const [idx, setIdx] = useState(0)
+  useEffect(() => {
+    setIdx(0)
+  }, [chainKey])
+  const src = chain[idx]
+  return (
+    <div className="art-thumb" onClick={onOpen}>
+      {src ? (
+        <img src={src} alt={a.filename} onError={() => setIdx((i) => i + 1)} />
+      ) : (
+        <span className="art-pending">无法预览</span>
+      )}
+      {a.projectName && <span className="art-proj">{a.projectName}</span>}
+      <span className="art-time">{fmtTime(a.time)}</span>
     </div>
   )
 }
@@ -824,20 +866,7 @@ export default function App() {
           : '下载中…'
     : '同步文件'
 
-  const fmtTime = (t: number): string => {
-    const d = new Date(t)
-    const now = new Date()
-    const p = (n: number): string => String(n).padStart(2, '0')
-    const hm = `${p(d.getHours())}:${p(d.getMinutes())}`
-    // 当天只显示时分；更早的产物补上「月日」
-    const sameDay =
-      d.getFullYear() === now.getFullYear() &&
-      d.getMonth() === now.getMonth() &&
-      d.getDate() === now.getDate()
-    return sameDay ? hm : `${p(d.getMonth() + 1)}-${p(d.getDate())} ${hm}`
-  }
-
-  const handleAdd = async (): Promise<void> => {
+const handleAdd = async (): Promise<void> => {
     if (!newName.trim()) {
       setAdding(false)
       return
@@ -1392,21 +1421,12 @@ export default function App() {
                 return (
                   <div className="art-card" key={a.id}>
                     {a.kind === 'image' ? (
-                      a.thumb ? (
-                        <div className="art-thumb" onClick={() => openPreview(a)}>
-                          <img src={a.thumb} alt={a.filename} />
-                          <span className="art-time">{fmtTime(a.time)}</span>
-                        </div>
-                      ) : (
-                        <div className="art-thumb placeholder">
-                          图片加载中…
-                          <span className="art-time">{fmtTime(a.time)}</span>
-                        </div>
-                      )
+                      <ImageThumb a={a} onOpen={() => openPreview(a)} />
                     ) : a.thumb ? (
                       <div className="art-thumb video" onClick={() => openPreview(a)}>
                         <img src={a.thumb} alt={a.filename} />
                         <span className="play">▶</span>
+                        {a.projectName && <span className="art-proj">{a.projectName}</span>}
                         <span className="art-time">{fmtTime(a.time)}</span>
                       </div>
                     ) : (

@@ -1348,6 +1348,23 @@ textarea {
 }
 
 /* 缩略图底部时间悬浮条：半透明黑底白字 */
+/* 缩略图顶部项目角标：左上角悬浮，时间仍在底部 */
+.art-proj {
+  position: absolute;
+  left: 0;
+  top: 0;
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 3px 8px 4px;
+  background: rgba(0, 0, 0, 0.5);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 500;
+  pointer-events: none;
+}
+
 .art-time {
   position: absolute;
   left: 0;
@@ -1367,6 +1384,16 @@ textarea {
   color: var(--text-3);
   font-size: 12px;
   cursor: default;
+}
+
+/* 图片卡片加载失败/加载中的占位文字（铺在缩略图上，让时间/项目角标照常显示） */
+.art-thumb .art-pending {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--text-3);
+  font-size: 12px;
 }
 
 .art-thumb.video {

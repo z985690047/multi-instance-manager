@@ -350,6 +350,13 @@ function startMainApp(): void {
   })
   manager.onViewSession = (ses, id) => artifacts.attach(ses, id)
   manager.onViewCreated = (wc, id) => artifacts.attachView(wc, id)
+  // 跟踪账号正在浏览的会话：页面 URL /chat/<id> 或 ?conv_id=<id>，媒体通道产物据此归属当前对话；
+  // 离开会话页则清空，避免首页信息流里加载的媒体被误归属到旧会话
+  manager.onViewNavigate = (id, url) => {
+    const m = /\/chat\/(\d+)/.exec(url) ?? /[?&]conv_id=(\d+)/.exec(url)
+    if (m) artifacts.setCurrentConv(id, m[1])
+    else artifacts.clearCurrentConv(id)
+  }
   attachment = new AttachmentManager(
     push,
     (id) => manager.activeWebContents(id),

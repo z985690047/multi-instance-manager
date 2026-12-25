@@ -49,6 +49,8 @@ export class ViewManager {
 
   /** 会话创建钩子：供产物管理器挂拦截 */
   onViewSession?: (ses: Session, id: string) => void
+  /** 账号页面导航（含 SPA 页内跳转）：跟踪正在浏览的会话 URL，媒体通道产物归属用 */
+  onViewNavigate?: (id: string, url: string) => void
   /** 页面 webContents 创建钩子：供产物管理器挂 CDP 监听 */
   onViewCreated?: (wc: Electron.WebContents, id: string) => void
 
@@ -158,6 +160,13 @@ export class ViewManager {
     })
     this.views.set(id, view)
     this.onViewCreated?.(view.webContents, id)
+    // 跟踪页面 URL（豆包是 SPA，会话切换走页内跳转，did-navigate-in-page 也会触发）
+    const wc = view.webContents
+    wc.on('did-navigate', (_e, url) => this.onViewNavigate?.(id, url))
+    // did-navigate-in-page 对 iframe 导航同样触发，只认主框，避免 iframe URL 污染会话归属
+    wc.on('did-navigate-in-page', (_e, url, isMainFrame) => {
+      if (isMainFrame) this.onViewNavigate?.(id, url)
+    })
     view.webContents.loadURL(DOUBAO_URL)
     return view
   }

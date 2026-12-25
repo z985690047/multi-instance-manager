@@ -19,9 +19,26 @@ export interface ArtifactItem {
   thumbSrc?: string // 缩略图源地址（接口方案提供，长期有效）
   prompt?: string // 生成提示词（接口方案提供）
   convId?: string // 所属会话
+  /** convId 是媒体通道按「账号当前浏览会话」猜的（接口通道再次捕获到同一产物时会用权威归属纠正） */
+  convGuessed?: boolean
+  projectId?: string // 所属豆包项目（conversation_info.project_reference / 项目列表接口）
+  projectName?: string // 项目名（/im/project/list 缓存）
   vid?: string // 视频 vid（接口里的 video.vid / video_item.uri）
   nodeId?: string // 资产 node_id（download_info 接口按它取下载地址）
   playUrl?: string // 最近一次解析到的无水印播放地址（仅内存，不长期复用）
+}
+
+/**
+ * 跨重启稳定的产物内容键：视频用 vid，其余用 URL 路径。
+ * 签名 URL 的 query 参数（签名、时间戳）每次回放都变，路径部分（CDN 对象地址）稳定。
+ */
+function stableKeyOf(item: ArtifactItem): string {
+  if (item.vid) return `vid:${item.vid}`
+  try {
+    return `path:${new URL(item.url).pathname}`
+  } catch {
+    return `url:${item.url}`
+  }
 }
 
 /** 控制台调试输出用：thumb 是 base64 data URL，主进程只打长度，避免刷屏 */
@@ -29,11 +46,58 @@ function briefItem(item: ArtifactItem): Record<string, unknown> {
   return { ...item, thumb: item.thumb ? `<${item.thumb.length} chars>` : undefined }
 }
 
+/**
+ * CDP 取响应体时，无 charset 声明的流式响应（SSE）会被按 Windows-1252 解码，
+ * 中文变成 UTF-8→CP1252 双编码乱码（"写实" → "å†™å®ž"）。
+ * 探测到该特征时按 CP1252 逆映射还原字节再按 UTF-8 解码；正常文本（含中文或无高位字节）不动。
+ */
+const CP1252_REVERSE: Record<string, number> = {
+  '\u20AC': 0x80, '\u201A': 0x82, '\u0192': 0x83, '\u201E': 0x84, '\u2026': 0x85,
+  '\u2020': 0x86, '\u2021': 0x87, '\u02C6': 0x88, '\u2030': 0x89, '\u0160': 0x8a,
+  '\u2039': 0x8b, '\u0152': 0x8c, '\u017D': 0x8e, '\u2018': 0x91, '\u2019': 0x92,
+  '\u201C': 0x93, '\u201D': 0x94, '\u2022': 0x95, '\u2013': 0x96, '\u2014': 0x97,
+  '\u02DC': 0x98, '\u2122': 0x99, '\u0161': 0x9a, '\u203A': 0x9b, '\u0153': 0x9c,
+  '\u017E': 0x9e, '\u0178': 0x9f
+}
+
+function fixCp1252Mojibake(s: string): string {
+  if (/[\u4e00-\u9fff]/.test(s)) return s // 已含正常中文，不是双编码文本
+  if (!/[\u00c0-\u00ff\u20AC\u2013\u2014\u2018\u2019\u201C\u201D\u2020\u2021\u2022\u2026\u02C6\u02DC\u2030\u2039\u203A\u2122\u0152\u0153\u0160\u0161\u0178\u017D\u017E\u0192\u201A\u201E]/.test(s)) {
+    return s // 没有高位字节特征，无需处理
+  }
+  const bytes: number[] = []
+  for (const ch of s) {
+    const c = ch.codePointAt(0) ?? 0
+    if (c <= 0xff) {
+      bytes.push(c)
+      continue
+    }
+    const b = CP1252_REVERSE[ch]
+    if (b === undefined) return s // 出现映射外字符，说明是正常文本（如本来就有的法文），不动
+    bytes.push(b)
+  }
+  try {
+    const fixed = Buffer.from(bytes).toString('utf8')
+    // 还原后出现替换符说明原文本本来就不是 UTF-8 字节序列，回退
+    return /\uFFFD/.test(fixed) ? s : fixed
+  } catch {
+    return s
+  }
+}
+
 const MAX_ITEMS = 200
 const MAX_THUMB_BYTES = 8 * 1024 * 1024
 const MIN_IMAGE_BYTES = 20 * 1024 // 小于 20K 的图基本是 UI 素材
 /** 产物生成时间距今小于该窗口 → 视为「刚生成的新产物」走提醒；打开/切换对话回放出的历史产物不提醒 */
 const NEW_ARTIFACT_WINDOW_MS = 2 * 60 * 1000
+/** 豆包新会话的默认占位名：自动起名前的会话名都是它，提醒不能拿它当文件名 */
+const CONV_PLACEHOLDER_NAME = '新对话'
+/**
+ * 新产物提醒等会话名的宽限：会话名还没学到或仍是占位名时推迟结算（每 3 秒复查），
+ * 超过宽限按现有信息兜底提醒，避免提醒文件名是 CDN 哈希名或「新对话.png」旧快照
+ */
+const NOTIFY_NAME_GRACE_MS = 45_000
+const NOTIFY_NAME_RETRY_MS = 3_000
 
 const IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.avif']
 const VIDEO_EXTS = ['.mp4', '.mov', '.webm', '.m4v', '.mkv']
@@ -489,7 +553,16 @@ export class ArtifactManager {
   private itemKeys = new Map<string, string[]>() // item.id -> 全部去重键（主键+URL别名）
 
   private convNames = new Map<string, string>() // convId -> 会话名（下载命名用）
-  private pendingApi = new Set<string>() // 待解析的 IM 接口请求
+  /** convId -> 最近一次被覆盖的旧会话名：豆包自动起名（新对话 → 真名）后，按旧名命名的条目要跟着改名 */
+  private convNameOld = new Map<string, string>()
+  /** 会话名学习版本号：值更新（不只新增）也递增，用于判断要不要触发回填改名 */
+  private convNameVersion = 0
+  private projectNames = new Map<string, string>() // projectId -> 项目名（面板展示用）
+  private convProjects = new Map<string, string>() // convId -> projectId（项目列表/对话归属）
+  /** 账号正在浏览的会话（页面 URL /chat/<id>）：媒体通道产物用它归属当前对话 */
+  private currentConv = new Map<string, string>()
+  /** 归属未完整而推迟判定的新产物提醒（id -> 超时定时器），合并补齐项目名后立即结算 */
+  private pendingNew = new Map<string, { timer: NodeJS.Timeout }>()
   private pendingPlay = new Set<string>() // 待解析的 play_info / download_info 响应
   private pendingCalls = new Map<string, CapturedCall>() // requestId -> 调用模板（仅保留必要头）
   /** 第一阶段诊断：待扫描 fallback_api 的响应（requestId -> 请求 URL） */
@@ -506,6 +579,16 @@ export class ArtifactManager {
   private fallbackNoSeed = new Set<string>()
   /** /im/chain/single 调用模板（accountId:convId -> 模板），用于自动刷新 fallback_api */
   private chainTemplates = new Map<string, ChainTemplate>()
+  /** /im/project/list 调用模板（accountId -> 模板），项目列表接口到达慢时主动回放学习项目名 */
+  private projectTpl = new Map<
+    string,
+    { url: string; method: string; body: string; headers: Record<string, string>; at: number }
+  >()
+  private projRefreshAt = 0
+  private projRefreshBusy = false
+  private learnLogCount = 0
+  /** 待解析的 API 响应（requestId -> 响应 URL path），加载完成后取体解析 */
+  private pendingApi = new Map<string, string>()
   /** 同一账号同一时刻只允许一次 chain 回放 */
   private chainReplay = new Map<string, Promise<{ ok: boolean; detail: string }>>()
   private playByVid = new Map<string, { url: string; at: number }>()
@@ -523,6 +606,9 @@ export class ArtifactManager {
 
   private cacheDir: string
   private cacheIndexFile: string
+  private notifiedFile: string
+  /** 跨重启去重：已提醒过的产物内容键 -> 生成时间（签名 URL 每次回放都变，不能用 URL 做键） */
+  private notifiedKeys = new Map<string, number>()
   private mediaCache = new Map<string, MediaCache>()
   private thumbCache = new Map<string, { data: Buffer; lastUsed: number }>()
   private pendingDelete = new Set<string>() // 列表已移除但当时正被使用，等空闲后再删
@@ -537,6 +623,7 @@ export class ArtifactManager {
     this.logFile = path.join(userDataDir, 'artifacts-debug.log')
     this.cacheDir = path.join(userDataDir, 'media-cache')
     this.cacheIndexFile = path.join(this.cacheDir, 'index.json')
+    this.notifiedFile = path.join(userDataDir, 'notified.json')
     try {
       fs.mkdirSync(this.cacheDir, { recursive: true })
     } catch {
@@ -544,8 +631,37 @@ export class ArtifactManager {
     }
     // 缓存跨启动保留：靠 index.json 记住每个文件的大小与最后访问时间，7 天过期/2GB 上限才有意义
     this.loadCacheIndex()
+    // 已提醒记录跨启动保留：重启后回放的近期产物不再二次提醒
+    this.loadNotified()
     // 启动后是安全时机：清过期、超容量、以及上次没写完的残留
     setImmediate(() => this.cleanup('启动'))
+  }
+
+  /** 读取持久化的已提醒记录（内容键 -> 产物生成时间） */
+  private loadNotified(): void {
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.notifiedFile, 'utf8')) as Record<string, number>
+      for (const [k, t] of Object.entries(raw)) {
+        if (typeof t === 'number') this.notifiedKeys.set(k, t)
+      }
+    } catch {
+      // 首次启动或文件损坏 → 空表
+    }
+  }
+
+  /** 提醒后持久化并裁剪（只留近 1 小时，文件恒小；写入失败不影响提醒本身） */
+  private saveNotified(): void {
+    const cutoff = Date.now() - 60 * 60 * 1000
+    for (const [k, t] of this.notifiedKeys) {
+      if (t < cutoff) this.notifiedKeys.delete(k)
+    }
+    const obj: Record<string, number> = {}
+    for (const [k, t] of this.notifiedKeys) obj[k] = t
+    try {
+      fs.writeFileSync(this.notifiedFile, JSON.stringify(obj))
+    } catch {
+      // ignore
+    }
   }
 
   private loadCacheIndex(): void {
@@ -650,6 +766,7 @@ export class ArtifactManager {
         if (req?.url) {
           this.trackCall(params.requestId as string, req)
           this.trackChainCall(req, accountId)
+          this.trackProjectCall(req, accountId)
         }
         return
       }
@@ -660,10 +777,6 @@ export class ArtifactManager {
         if (!resp?.url) return
         // 页面自己拿到的无水印媒体地址：按 TOS 对象名归属，供下载时优先使用
         if (isUnwatermarkedUrl(resp.url)) this.rememberUnwatermarked(resp.url, accountId)
-        // IM 会话接口：等加载完解析产物
-        if (resp.url.includes('doubao.com/im/')) {
-          this.pendingApi.add(params.requestId as string)
-        }
         // 第一阶段诊断：豆包 IM / 画布 / SSE 响应的原始文本里可能带 fallback_api
         const scanMime = resp.mimeType ?? ''
         const scanType = (params.type as string) ?? ''
@@ -676,7 +789,19 @@ export class ArtifactManager {
             /\/(samantha|alice|creativity)\//.test(scanUrl) ||
             /canvas|sse|event-stream|\/flow\//i.test(scanUrl) ||
             scanMime.includes('event-stream'))
-        if (scanable) this.fallbackScan.set(params.requestId as string, scanUrl)
+        if (scanable) {
+          this.fallbackScan.set(params.requestId as string, scanUrl)
+          // 同一套 URL 也做产物解析：IM 会话接口/侧栏列表学归属，
+          // 生成完成的 SSE 流式响应（data: 行逐段 JSON）携带权威 creation 块，
+          // 新产物在生成那一刻就能拿到接口归属，不依赖「当前会话」猜测
+          let apiPath = scanUrl
+          try {
+            apiPath = new URL(scanUrl).pathname
+          } catch {
+            // 保留原始 URL
+          }
+          this.pendingApi.set(params.requestId as string, apiPath)
+        }
         // 已跟踪的 play_info / download_info 调用：等加载完取响应体
         if (this.pendingCalls.has(params.requestId as string)) {
           if (scanMime.includes('json')) this.pendingPlay.add(params.requestId as string)
@@ -722,6 +847,7 @@ export class ArtifactManager {
             })()
           }
         }
+        const apiPath = this.pendingApi.get(requestId)
         if (this.pendingApi.delete(requestId)) {
           // 响应体可能已被 Chromium 回收（报 No resource found），静默忽略
           void (async () => {
@@ -729,13 +855,12 @@ export class ArtifactManager {
               const r = (await dbg.sendCommand('Network.getResponseBody', { requestId })) as
                 | { body?: string }
                 | null
-              if (r?.body) this.parseCreationApi(r.body, accountId)
+              if (r?.body) this.parseCreationApi(fixCp1252Mojibake(r.body), accountId, apiPath)
             } catch {
               // ignore
             }
           })()
-        }
-      } else if (method === 'Network.loadingFailed') {
+        }      } else if (method === 'Network.loadingFailed') {
         const requestId = params.requestId as string
         this.fallbackScan.delete(requestId)
         this.pendingPlay.delete(requestId)
@@ -864,6 +989,64 @@ export class ArtifactManager {
     this.log(
       `[fplay][diag] 记录 chain 模板 conv=${convId || '-'} bodyLen=${body.length} headers=${Object.keys(headers).join(',') || '-'}`
     )
+  }
+
+  /** 捕获 /im/project/list 调用模板（每账号一份），供项目列表接口迟到时主动回放 */
+  private trackProjectCall(
+    req: { url?: string; method?: string; postData?: string; headers?: Record<string, string> },
+    accountId: string
+  ): void {
+    const url = req.url ?? ''
+    if (!url.includes('doubao.com') || !/\/im\/project\/list/.test(url)) return
+    const headers: Record<string, string> = {}
+    for (const [k, v] of Object.entries(req.headers ?? {})) {
+      const lower = k.toLowerCase()
+      // Cookie 走 session；content-length 会因读取方式失效
+      if (lower === 'cookie' || lower === 'content-length' || lower === 'host') continue
+      if (lower === 'content-type' || lower.startsWith('x-')) headers[k] = v
+    }
+    this.projectTpl.set(accountId, {
+      url,
+      method: req.method ?? 'POST',
+      body: req.postData ?? '',
+      headers,
+      at: Date.now()
+    })
+  }
+
+  /** 项目列表接口到达慢（或页面根本没调）时，用账号 session 回放一次学习项目名 */
+  private scheduleProjectRefresh(accountId: string): void {
+    if (!this.projectTpl.has(accountId)) return
+    if (Date.now() - this.projRefreshAt < 20_000) return // 20s 节流
+    this.projRefreshAt = Date.now()
+    setTimeout(() => void this.refreshProjectInfo(accountId), 1200)
+  }
+
+  private async refreshProjectInfo(accountId: string): Promise<void> {
+    const tpl = this.projectTpl.get(accountId)
+    if (!tpl || this.projRefreshBusy) return
+    this.projRefreshBusy = true
+    try {
+      const ses = doubaoSession(accountId)
+      const res = await ses.fetch(tpl.url, {
+        method: tpl.method,
+        headers: tpl.headers,
+        body: tpl.method === 'POST' ? tpl.body || undefined : undefined
+      })
+      if (!res.ok) return
+      const text = await res.text()
+      const before = this.projectNames.size
+      this.parseCreationApi(text, accountId, 'replay/project/list')
+      if (this.projectNames.size > before) {
+        console.log(
+          `[artifacts] 项目信息回放成功 accountId=${accountId} 项目总数=${this.projectNames.size}`
+        )
+      }
+    } catch {
+      // 回放失败静默，下一轮解析发现缺名会再排程
+    } finally {
+      this.projRefreshBusy = false
+    }
   }
 
   /** 只把文本里带 key_seed 的 fallback_api 写入映射；返回是否命中目标 vid */
@@ -1421,7 +1604,7 @@ export class ArtifactManager {
     }
   }
 
-  /** 取视频源：无水印优先（Range: bytes=0-，6s 无响应就断开换连接重试），失败回退水印地址 */
+  /** 取视频源：fplay 最高档 → 无水印映射/回放 → 原始地址，逐级降级；失败仅是单条策略的流水日志 */
   private async openVideoSource(item: ArtifactItem): Promise<{ res: Response; label: string }> {
     const ses = doubaoSession(item.accountId)
     // 诊断：产物条目当前到底有哪些字段（vid/nodeId/url 全靠它判断）
@@ -1453,8 +1636,12 @@ export class ArtifactManager {
     if ('url' in un) {
       candidates.push({ url: un.url, label: `unwatermarked/${un.source}`, range: true })
     } else {
-      console.log(`[playurl] ${item.id} 无水印不可用：${un.reason}；回退水印地址`)
-      this.log(`[playurl] ${item.id} 无水印不可用：${un.reason}；回退水印地址`)
+      console.log(
+        `[playurl] ${item.id} 无水印映射/回放不可用：${un.reason}；继续尝试更高优先级候选`
+      )
+      this.log(
+        `[playurl] ${item.id} 无水印映射/回放不可用：${un.reason}；继续尝试更高优先级候选`
+      )
     }
     candidates.push({ url: item.url, label: 'watermarked-fallback', range: false })
 
@@ -1501,16 +1688,29 @@ export class ArtifactManager {
    * 解析豆包 IM 接口返回（/im/chain/single、/im/conversation/info 等）：
    * 深度遍历 creation_block.creations，提取产物（图片/视频、原图、缩略图、提示词）
    */
-  private parseCreationApi(text: string, accountId: string): void {
+  private parseCreationApi(text: string, accountId: string, apiPath?: string): void {
     let data: unknown
     try {
       data = JSON.parse(text)
     } catch {
-      return
+      // 生成完成的流式响应是 SSE 格式（data: {...} 逐行），整段不是合法 JSON；
+      // 逐段解析各 data: 行，creation 块（含权威 conversation_id）分散在各 chunk 里
+      const chunks: unknown[] = []
+      for (const m of text.matchAll(/^data:\s*(.+)$/gm)) {
+        const s = m[1].trim()
+        if (!s || s === '[DONE]') continue
+        try {
+          chunks.push(JSON.parse(s))
+        } catch {
+          // 该行不是完整 JSON（分片截断等），忽略
+        }
+      }
+      if (!chunks.length) return
+      data = chunks
     }
-    const found: Array<{ c: Record<string, unknown>; convId?: string; time?: number }> = []
-    const videos: Array<{ v: Record<string, unknown>; convId?: string; time?: number }> = []
-    let ctx: { convId?: string; time?: number } = {}
+    const found: Array<{ c: Record<string, unknown>; convId?: string; time?: number; projectId?: string }> = []
+    const videos: Array<{ v: Record<string, unknown>; convId?: string; time?: number; projectId?: string }> = []
+    let ctx: { convId?: string; time?: number; projectId?: string } = {}
     const visit = (n: unknown): void => {
       if (!n || typeof n !== 'object') return
       if (Array.isArray(n)) {
@@ -1518,23 +1718,69 @@ export class ArtifactManager {
         return
       }
       const obj = n as Record<string, unknown>
-      if (typeof obj['conversation_id'] === 'string') {
-        ctx = {
-          convId: obj['conversation_id'] as string,
-          time: obj['create_time'] ? Number(obj['create_time']) * 1000 : undefined
+      // /im/project/list：项目对象带 project_id + name（+ conversations 归属列表）
+      if (typeof obj['project_id'] === 'string' && typeof obj['name'] === 'string') {
+        const pid = obj['project_id'] as string
+        this.projectNames.set(pid, obj['name'] as string)
+        const convs = obj['conversations'] as Array<{ conversation_id?: string }> | undefined
+        if (Array.isArray(convs)) {
+          for (const cv of convs) {
+            if (typeof cv?.conversation_id === 'string') this.convProjects.set(cv.conversation_id, pid)
+          }
         }
       }
-      // 缓存会话名称：豆包原生下载文件名 = 会话名 + 扩展名
+      if (typeof obj['conversation_id'] === 'string') {
+        const convId0 = obj['conversation_id'] as string
+        const refPid = (obj['project_reference'] as { project_id?: string } | undefined)?.project_id
+        ctx = {
+          convId: convId0,
+          time: obj['create_time'] ? Number(obj['create_time']) * 1000 : undefined,
+          projectId:
+            (typeof refPid === 'string' ? refPid : undefined) ?? this.convProjects.get(convId0)
+        }
+        if (ctx.projectId && !this.convProjects.has(convId0)) {
+          this.convProjects.set(convId0, ctx.projectId)
+        }
+      }
+      // 缓存会话名称：豆包原生下载文件名 = 会话名 + 扩展名；项目归属同路缓存
       const ci = obj as {
-        conversation_info?: { conversation_id?: string; name?: string }
+        conversation_info?: {
+          conversation_id?: string
+          name?: string
+          project_reference?: { project_id?: string }
+        }
       }
       if (ci.conversation_info?.conversation_id && typeof ci.conversation_info.name === 'string') {
-        this.convNames.set(ci.conversation_info.conversation_id, ci.conversation_info.name)
+        this.learnConvName(ci.conversation_info.conversation_id, ci.conversation_info.name)
+        const pid = ci.conversation_info.project_reference?.project_id
+        if (pid) this.convProjects.set(ci.conversation_info.conversation_id, pid)
+      }
+      // 侧栏会话列表等载荷（/samantha/）的扁平形态：conversation_id 与 name 同对象
+      if (
+        typeof obj['conversation_id'] === 'string' &&
+        typeof obj['name'] === 'string' &&
+        (obj['name'] as string).trim()
+      ) {
+        this.learnConvName(obj['conversation_id'] as string, obj['name'] as string)
+      }
+      // 最近会话摘要等载荷：conversation_id 与 title 同对象（排除创作对象，其 title 是产物标题）
+      if (
+        typeof obj['conversation_id'] === 'string' &&
+        typeof obj['title'] === 'string' &&
+        !('feature_id' in obj) &&
+        (obj['title'] as string).trim()
+      ) {
+        this.learnConvName(obj['conversation_id'] as string, obj['title'] as string)
       }
       const cb = obj['creation_block'] as { creations?: unknown[] } | undefined
       if (cb && Array.isArray(cb.creations)) {
         for (const c of cb.creations) {
-          found.push({ c: c as Record<string, unknown>, convId: ctx.convId, time: ctx.time })
+          found.push({
+            c: c as Record<string, unknown>,
+            convId: ctx.convId,
+            time: ctx.time,
+            projectId: ctx.projectId
+          })
         }
       }
       // 工作任务（flow/任务对话）的媒体不在 creation_block，而在 content_block 的
@@ -1549,13 +1795,15 @@ export class ArtifactManager {
             found.push({
               c: m['creation'] as Record<string, unknown>,
               convId: ctx.convId,
-              time: ctx.time
+              time: ctx.time,
+              projectId: ctx.projectId
             })
           } else if (type === 8 && m['video_item']) {
             videos.push({
               v: m['video_item'] as Record<string, unknown>,
               convId: ctx.convId,
-              time: ctx.time
+              time: ctx.time,
+              projectId: ctx.projectId
             })
           } else {
             this.log(
@@ -1568,9 +1816,92 @@ export class ArtifactManager {
       }
       Object.values(obj).forEach(visit)
     }
+    // 会话名/项目映射都可能晚于产物到达（启动时先扫到产物，会话信息/项目列表接口后到）：
+    // visit 会顺路缓存映射，本轮学到新映射就回填旧产物，否则旧产物永远缺会话名命名/项目名
+    const convNamesBefore = this.convNames.size
+    const projNamesBefore = this.projectNames.size
+    const convProjBefore = this.convProjects.size
+    const nameVersionBefore = this.convNameVersion
     visit(data)
-    for (const f of found) this.emitCreation(f.c, accountId, f.convId, f.time)
-    for (const v of videos) this.emitVideoItem(v.v, accountId, v.convId, v.time)
+    if (this.projectNames.size + this.convProjects.size > projNamesBefore + convProjBefore) {
+      this.backfillProjects()
+    }
+    // 值更新（豆包自动起名：新对话 → 真名）也算学到，同样要触发回填改名
+    if (this.convNames.size > convNamesBefore || this.convNameVersion !== nameVersionBefore) {
+      this.backfillConvNames()
+    }
+    // 学习日志（限流）：映射来源一目了然，便于后续排查「名字缺失」类问题
+    const dN = this.convNames.size - convNamesBefore
+    const dPN = this.projectNames.size - projNamesBefore
+    const dCP = this.convProjects.size - convProjBefore
+    if ((dN || dPN || dCP) && this.learnLogCount < 12) {
+      this.learnLogCount++
+      console.log(
+        `[artifacts] 学习 ${apiPath ?? '-'} 会话名+${dN} 项目名+${dPN} 归属+${dCP}`
+      )
+    }
+    // 有归属但还没项目名 → 页面可能不拉项目列表，用捕获的模板主动回放一次
+    if (apiPath !== 'replay/project/list') {
+      for (const pid of this.convProjects.values()) {
+        if (!this.projectNames.has(pid)) {
+          this.scheduleProjectRefresh(accountId)
+          break
+        }
+      }
+    }
+    for (const f of found) this.emitCreation(f.c, accountId, f.convId, f.time, f.projectId)
+    for (const v of videos) this.emitVideoItem(v.v, accountId, v.convId, v.time, v.projectId)
+  }
+
+  /** 项目名/归属映射晚于产物到达：回填已入库产物的项目字段并推送更新 */
+  private backfillProjects(): void {
+    for (const item of this.items) {
+      if (item.projectId && item.projectName) continue
+      const pid = item.convId ? this.convProjects.get(item.convId) : undefined
+      if (!pid) continue
+      const name = this.projectNames.get(pid)
+      if (!name) continue // 只有 id 还没拿到项目名，等项目列表接口到了下一轮回填
+      if (item.projectId === pid && item.projectName === name) continue
+      item.projectId = pid
+      item.projectName = name
+      this.push('artifact:update', item)
+      // 项目名由回填补齐时，同样立即结算推迟中的新产物提醒
+      if (this.pendingNew.has(item.id)) this.fireNew(item)
+    }
+  }
+
+  /** 学习会话名：记录被覆盖的旧名（自动起名后按旧名命名的条目要跟着改），值有变化就递增版本号 */
+  private learnConvName(convId: string, name: string): void {
+    const old = this.convNames.get(convId)
+    if (old && old !== name) this.convNameOld.set(convId, old)
+    this.convNames.set(convId, name)
+    if (old !== name) this.convNameVersion++
+  }
+
+  /** 会话名映射晚于产物到达 / 豆包自动起名改名：把按 CDN 原始名或旧会话名命名的条目改为最新会话名 */
+  private backfillConvNames(): void {
+    for (const item of this.items) {
+      if (!item.convId) continue
+      const nm = this.convNames.get(item.convId)
+      if (!nm) continue
+      const stem = item.filename.replace(/\.[a-z0-9]{2,5}$/i, '')
+      if (stem === nm) continue
+      // 原始名特征：空 / artifact- 前缀 / 纯长十六进制（CDN 对象名）/ 长十六进制段
+      const raw =
+        !item.filename ||
+        /^artifact-/.test(item.filename) ||
+        /^[0-9a-f]{16,}$/i.test(stem) ||
+        /\.[0-9a-f]{16,}\./i.test(item.filename)
+      // 旧会话名（含「新对话」占位名）命名的条目：会话后来起名/改名了也要跟着改，
+      // 否则提醒与面板一直显示旧快照，而下载实时取最新会话名（两边不一致的根因）
+      const oldNm = this.convNameOld.get(item.convId)
+      if (!raw && (!oldNm || stem !== oldNm)) continue // 已有其它语义名（如 creation title）不动
+      item.filename = `${nm}${extOfUrl(item.url, item.kind)}`
+      this.push('artifact:update', item)
+      // 推迟中的新产物提醒：名字到位后立即结算（不用等宽限复查）
+      if (this.pendingNew.has(item.id)) this.fireNew(item)
+    }
+    this.convNameOld.clear()
   }
 
   /** 把一个 creation 转成产物条目 */
@@ -1578,7 +1909,8 @@ export class ArtifactManager {
     c: Record<string, unknown>,
     accountId: string,
     convId?: string,
-    time?: number
+    time?: number,
+    projectId?: string
   ): void {
     const img = c['image'] as Record<string, unknown> | undefined
     const vid = c['video'] as Record<string, unknown> | undefined
@@ -1616,6 +1948,8 @@ export class ArtifactManager {
       thumbSrc,
       prompt: genParams?.prompt || undefined,
       convId,
+      projectId,
+      projectName: projectId ? this.projectNames.get(projectId) : undefined,
       vid: vid0,
       nodeId:
         (typeof vid?.['node_id'] === 'string' ? (vid['node_id'] as string) : undefined) ??
@@ -1629,7 +1963,8 @@ export class ArtifactManager {
     v: Record<string, unknown>,
     accountId: string,
     convId?: string,
-    time?: number
+    time?: number,
+    projectId?: string
   ): void {
     const resource = typeof v['resource'] === 'string' ? v['resource'] : ''
     if (!resource.startsWith('http')) return
@@ -1659,6 +1994,8 @@ export class ArtifactManager {
         size: 0,
         thumbSrc: typeof v['cover_url'] === 'string' ? v['cover_url'] : undefined,
         convId,
+        projectId,
+        projectName: projectId ? this.projectNames.get(projectId) : undefined,
         vid: uri || vid || undefined,
         nodeId:
           typeof v['node_id'] === 'string'
@@ -1691,6 +2028,9 @@ export class ArtifactManager {
 
     this.log(`${new Date().toISOString()}\t${accountId}\t${kind}\t${ct ?? '-'}\t${size}\t${url}`)
 
+    // 媒体通道产物没有接口上下文，用「账号正在浏览的会话」盖章归属（会话名命名/项目归属随之可用）
+    const convId = this.currentConv.get(accountId)
+    const pid = convId ? this.convProjects.get(convId) : undefined
     this.addItem(
       {
         id: `art_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
@@ -1699,7 +2039,11 @@ export class ArtifactManager {
         url,
         filename: basenameOf(url, kind),
         time: Date.now(),
-        size
+        size,
+        convId: convId || undefined,
+        convGuessed: !!convId,
+        projectId: pid,
+        projectName: pid ? this.projectNames.get(pid) : undefined
       },
       key
     )
@@ -1728,6 +2072,21 @@ export class ArtifactManager {
         }
         if (!old.convId && item.convId) {
           old.convId = item.convId
+          // 猜测标记跟随会话归属一起继承，接口通道再次到达时仍可纠正
+          old.convGuessed = item.convGuessed
+          changed = true
+        }
+        // 接口通道的会话归属是权威数据：媒体通道按「当前会话」猜的结果（含快速切换会话的竞态）
+        // 在接口再次捕获同一产物时被纠正（点击账号拉最近会话链 / 打开对话都会触发）
+        if (old.convGuessed && item.convId && !item.convGuessed) {
+          old.convGuessed = false
+          if (old.convId !== item.convId) {
+            old.convId = item.convId
+            const pid2 = item.projectId ?? this.convProjects.get(item.convId)
+            old.projectId = pid2
+            old.projectName = item.projectName ?? (pid2 ? this.projectNames.get(pid2) : undefined)
+            console.log(`[artifacts] 归属纠正 ${old.id} conv=${item.convId}`)
+          }
           changed = true
         }
         const oldNameLooksRaw =
@@ -1739,9 +2098,20 @@ export class ArtifactManager {
         if (item.thumbSrc && !old.thumbSrc) {
           old.thumbSrc = item.thumbSrc
           changed = true
+          // 媒体通道先入库的图片：新建时没有短链只能抓原图（超 8MB 上限被丢），
+          // 合并拿到真正的缩略图短链后必须补抓，否则面板永远拿不到缩略图
+          if (!old.thumb) this.requestThumb(old)
         }
         if (!old.vid && item.vid) {
           old.vid = item.vid
+          changed = true
+        }
+        if (!old.projectId && item.projectId) {
+          old.projectId = item.projectId
+          old.projectName = item.projectName
+          changed = true
+        } else if (!old.projectName && item.projectName) {
+          old.projectName = item.projectName
           changed = true
         }
         if (!old.nodeId && item.nodeId) {
@@ -1757,6 +2127,8 @@ export class ArtifactManager {
         if (changed) {
           console.log('[artifacts] 更新', briefItem(old))
           this.push('artifact:update', old)
+          // 推迟中的新产物提醒：接口归属合并到位后立即结算（不等 10s 超时）
+          if (old.projectName && this.pendingNew.has(old.id)) this.fireNew(old)
         }
       }
       return
@@ -1785,18 +2157,92 @@ export class ArtifactManager {
     console.log('[artifacts] 新增', briefItem(item))
     this.push('artifact:event', item)
     // 生成时间在近窗口内 → 刚生成的新产物：走提醒通道（应用内 toast + 系统通知）。
-    // 打开/切换对话时接口回放出的历史产物 time 很老，不会进入这里
+    // 打开/切换对话时接口回放出的历史产物 time 很老，不会进入这里。
+    // 新会话常见时序：媒体通道先入库、项目归属还没学到——白名单按项目名匹配，
+    // 此刻判定必然漏提醒 → 推迟，等接口合并补齐项目名立即结算，超时按当前信息兜底
     if (Date.now() - item.time <= NEW_ARTIFACT_WINDOW_MS) {
-      this.push('artifact:new', item)
-      this.notifyNew?.(item)
+      if (item.projectName) {
+        this.fireNew(item)
+      } else {
+        console.log(`[artifacts] 归属未全，推迟提醒 ${item.id}`)
+        const t = setTimeout(() => this.fireNew(item), 10_000)
+        this.pendingNew.set(item.id, { timer: t })
+      }
     }
     // 图片拉本体当缩略图；视频拉封面（thumbSrc）
     if (item.kind === 'image' || item.thumbSrc) this.requestThumb(item)
   }
 
+  /**
+   * 与 download() 相同的实时命名：会话最新名（豆包原生下载命名）优先，否则入库文件名去扩展名。
+   * 提醒/面板展示与下载共用它，保证两边文件名永远一致。
+   */
+  private resolveName(item: ArtifactItem): string {
+    const convName = item.convId ? this.convNames.get(item.convId) : undefined
+    const ext = extOfUrl(item.url, item.kind)
+    const stem = (convName ?? item.filename.replace(/\.[a-z0-9]+$/i, '')).trim()
+    return stem ? `${stem}${ext}` : item.filename
+  }
+
+  /** 提醒是否可以定名：有会话归属时等会话名学到且不是「新对话」占位名；
+   *  无归属时语义名（任务条目名等）直接放行，只剩 CDN 哈希名才等合并 */
+  private notifyNameReady(item: ArtifactItem): boolean {
+    if (item.convId) {
+      const nm = this.convNames.get(item.convId)
+      return !!nm && nm !== CONV_PLACEHOLDER_NAME
+    }
+    const stem = item.filename.replace(/\.[a-z0-9]{2,5}$/i, '').trim()
+    return !(!stem || /^artifact-/.test(item.filename) || /^[0-9a-f]{16,}$/i.test(stem))
+  }
+
+  /** 结算新产物提醒（只发一次）：artifact:new 通道 + 系统通知/角标/闪烁 */
+  private fireNew(item: ArtifactItem): void {
+    const p = this.pendingNew.get(item.id)
+    if (p) {
+      clearTimeout(p.timer)
+      this.pendingNew.delete(item.id)
+    }
+    if (Date.now() - item.time > NEW_ARTIFACT_WINDOW_MS) return // 等待期间超窗：不再当新产物
+    // 会话名还没到位（没学到 / 仍是「新对话」占位）且在宽限期内 → 推迟结算，
+    // 让提醒文件名与下载一致（豆包自动起名通常几秒内到）；超宽限按现有信息兜底
+    if (!this.notifyNameReady(item) && Date.now() - item.time < NOTIFY_NAME_GRACE_MS) {
+      const t = setTimeout(() => this.fireNew(item), NOTIFY_NAME_RETRY_MS)
+      this.pendingNew.set(item.id, { timer: t })
+      return
+    }
+    // 跨重启去重：重启后回放的近期产物（生成时间仍在窗口内）不再二次提醒
+    const nKey = stableKeyOf(item)
+    if (this.notifiedKeys.has(nKey)) {
+      console.log(`[artifacts] 重启后回放已提醒过的产物，跳过 ${item.id}`)
+      return
+    }
+    // 结算前用实时命名刷新文件名：toast / 系统通知 / 面板从此与下载显示同一个名字
+    const name = this.resolveName(item)
+    if (name && name !== item.filename) {
+      console.log(`[artifacts] 提醒定名 ${item.id} ${item.filename} -> ${name}`)
+      item.filename = name
+      this.push('artifact:update', item)
+    }
+    console.log(`[artifacts] 新产物提醒结算 ${item.id} 项目=${item.projectName ?? '-'}`)
+    this.push('artifact:new', item)
+    this.notifyNew?.(item)
+    this.notifiedKeys.set(nKey, item.time)
+    this.saveNotified()
+  }
+
   list(): ArtifactItem[] {
     // 按生成时间倒序（最新在前），不依赖入库先后
     return [...this.items].sort((a, b) => b.time - a.time)
+  }
+
+  /** 记录账号正在浏览的会话（来自页面 URL /chat/<id>），媒体通道产物据此归属 */
+  setCurrentConv(accountId: string, convId: string): void {
+    if (convId) this.currentConv.set(accountId, convId)
+  }
+
+  /** 离开会话页（首页/任务页等）后清空：这些页面加载的媒体不应归属旧会话 */
+  clearCurrentConv(accountId: string): void {
+    this.currentConv.delete(accountId)
   }
 
   get(id: string): ArtifactItem | undefined {
@@ -1809,6 +2255,9 @@ export class ArtifactManager {
     this.seen.clear()
     this.itemKeys.clear()
     this.thumbCache.clear()
+    // 清空即丢弃推迟中的提醒，避免对已清掉的产物发通知
+    for (const p of this.pendingNew.values()) clearTimeout(p.timer)
+    this.pendingNew.clear()
     for (const id of this.mediaCache.keys()) this.pendingDelete.add(id)
     this.push('artifact:cleared', null)
     this.cleanup('列表清空')
@@ -2196,11 +2645,8 @@ export class ArtifactManager {
   download(id: string): boolean {
     const item = this.items.find((i) => i.id === id)
     if (!item) return false
-    // 下载时实时解析会话名：产物入库时会话信息可能还没返回，文件名不能在入库时定死
-    const convName = item.convId ? this.convNames.get(item.convId) : undefined
-    const ext = extOfUrl(item.url, item.kind)
-    const stem = (convName ?? item.filename.replace(/\.[a-z0-9]+$/i, '')).trim()
-    const name = stem ? `${stem}${ext}` : item.filename
+    // 命名与提醒结算共用 resolveName：会话名是实时学的，入库时定不死，两边必须同一套逻辑
+    const name = this.resolveName(item)
     console.log('[download] 触发', item.id, item.kind, name)
     // 视频复用缓存那条流：不再为下载单独开第二路同 URL 请求
     if (item.kind === 'video') void this.downloadVideo(item, name)
