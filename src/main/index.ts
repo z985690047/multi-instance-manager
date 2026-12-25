@@ -319,8 +319,19 @@ function startMainApp(): void {
   win = createWindow()
   manager = new ViewManager(win, store, push)
   artifacts = new ArtifactManager(push, app.getPath('userData'), (item) => {
+    // 项目对话的新产物：总开关开=全部提醒（默认）；总开关关=只提醒手动添加的项目（按项目名匹配）。
+    // 不在任何项目里的对话不受配置影响，始终提醒
+    const cfg = settingsStore.settings
+    const names = cfg.notifyProjects[item.accountId] ?? []
+    const pass = !item.projectId || cfg.notifyAll || (!!item.projectName && names.includes(item.projectName))
+    const focused = !!win && !win.isDestroyed() && win.isFocused()
+    // 判定诊断：白名单内容、匹配结果一目了然，配置或名称不匹配当场可见
+    console.log(
+      `[notify] ${item.id} 项目=${item.projectName ?? '-'} 总开关=${cfg.notifyAll} 白名单=${JSON.stringify(names)} → ${pass ? (focused ? '通过（前台，仅应用内 toast）' : '通过（发系统通知）') : '抑制'}`
+    )
+    if (!pass) return
     // 系统通知只补「窗口不在前台」的场景；前台时渲染层 toast 已经提醒过了
-    if (win && !win.isDestroyed() && win.isFocused()) return
+    if (focused) return
     const acc = store.accounts.find((a) => a.id === item.accountId)
     const n = new Notification({
       title: item.kind === 'video' ? '新视频已生成' : '新图片已生成',
@@ -468,6 +479,41 @@ function registerIpc(): void {
   ipcMain.handle('artifacts:list', () => artifacts.list())
   ipcMain.handle('artifacts:download', (_e, id: string) => artifacts.download(id))
   ipcMain.on('artifacts:clear', () => artifacts.clear())
+  // 新产物提醒的项目白名单（按项目名手动添加）：设置面板增删；变更后推给主窗口（toast 过滤同步用）
+  ipcMain.handle('notify:projects', () => ({
+    notifyAll: settingsStore.settings.notifyAll,
+    enabled: settingsStore.settings.notifyProjects
+  }))
+  ipcMain.handle('notify:add-project', (_e, p: { accountId: string; name: string }) => {
+    const name = String(p?.name ?? '').replace(/[\r\n]/g, '').trim().slice(0, 60)
+    if (!name) return false
+    const cur: Record<string, string[]> = {}
+    for (const [k, v] of Object.entries(settingsStore.settings.notifyProjects)) cur[k] = [...v]
+    const list = new Set(cur[p.accountId] ?? [])
+    list.add(name)
+    cur[p.accountId] = [...list]
+    const next = settingsStore.updateNotifyProjects(cur)
+    push('state:notifyProjects', { notifyAll: next.notifyAll, enabled: next.notifyProjects })
+    return true
+  })
+  ipcMain.handle('notify:remove-project', (_e, p: { accountId: string; name: string }) => {
+    const name = String(p?.name ?? '').trim()
+    const cur: Record<string, string[]> = {}
+    for (const [k, v] of Object.entries(settingsStore.settings.notifyProjects)) cur[k] = [...v]
+    cur[p.accountId] = (cur[p.accountId] ?? []).filter((x) => x !== name)
+    if (!cur[p.accountId].length) delete cur[p.accountId]
+    const next = settingsStore.updateNotifyProjects(cur)
+    push('state:notifyProjects', { notifyAll: next.notifyAll, enabled: next.notifyProjects })
+    return true
+  })
+  ipcMain.handle('notify:set-all', (_e, on: boolean) => {
+    const next = settingsStore.updateNotifyAll(on === true)
+    push('state:notifyProjects', {
+      notifyAll: next.notifyAll,
+      enabled: next.notifyProjects
+    })
+    return next.notifyAll
+  })
   // 渲染层确认框：window.confirm 在 Electron 里按钮文字是硬编码英文（不受 --lang 影响），
   // 改用主进程原生对话框，按钮文字显式中文
   ipcMain.handle('app:confirm', async (_e, message: string) => {

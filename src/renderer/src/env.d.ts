@@ -36,6 +36,10 @@ export interface ArtifactItem {
   thumbSrc?: string
   prompt?: string
   convId?: string
+  /** convId 是媒体通道按「账号当前浏览会话」猜的（接口通道再次捕获到同一产物时会纠正） */
+  convGuessed?: boolean
+  projectId?: string
+  projectName?: string
 }
 
 export interface AttachEvent {
@@ -107,6 +111,12 @@ export interface AuthStatus {
   code: string | null
 }
 
+/** 项目提醒白名单（按项目名手动添加）：enabled = accountId -> 项目名列表；notifyAll=总开关（开=项目里全部提醒） */
+export interface NotifyProjectsData {
+  notifyAll: boolean
+  enabled: Record<string, string[]>
+}
+
 export interface Api {
   platform: NodeJS.Platform | string
   listAccounts(): Promise<Account[]>
@@ -122,6 +132,14 @@ export interface Api {
   downloadArtifact(id: string): Promise<boolean>
   clearArtifacts(): void
   confirm(message: string): Promise<boolean>
+  /** 设置面板「新产物提醒」：拉取总开关 + 各账号手动添加的项目白名单 */
+  getNotifyProjects(): Promise<NotifyProjectsData>
+  /** 向某账号的项目提醒白名单添加项目名（重复添加幂等） */
+  addNotifyProject(accountId: string, name: string): Promise<boolean>
+  /** 从白名单移除项目名 */
+  removeNotifyProject(accountId: string, name: string): Promise<boolean>
+  /** 项目新产物提醒总开关：开=项目里全部提醒（默认）；关=只提醒勾选的项目 */
+  setNotifyAll(enabled: boolean): Promise<void>
   attachFromUrl(
     accountId: string,
     url: string,
@@ -171,6 +189,8 @@ export interface Api {
   onArtifactUpdate(cb: (data: ArtifactItem) => void): () => void
   onArtifactCleared(cb: () => void): () => void
   onAttach(cb: (data: AttachEvent) => void): () => void
+  /** 项目提醒配置变更推送（主窗口 toast 过滤同步用） */
+  onNotifyProjects(cb: (data: { notifyAll: boolean; enabled: Record<string, string[]> }) => void): () => void
 }
 
 declare global {

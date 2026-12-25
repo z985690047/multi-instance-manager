@@ -6,6 +6,7 @@ import type {
   DownloadEvent,
   NamingMode,
   NamingSettings,
+  NotifyProjectsData,
   Phrase,
   PhraseInsertMode,
   PhraseSettings,
@@ -211,12 +212,15 @@ const initW = (key: string, fallback: number, min: number, max: number): number 
 /** 设置面板内容：渲染在独立设置窗口（#settings hash 路由），左侧分类 tab，右侧设置内容 */
 function SettingsContent({ onClose }: { onClose: () => void }) {
   const api = window.api
-  const [tab, setTab] = useState<'naming' | 'phrase' | 'account' | 'about'>('naming')
+  const [tab, setTab] = useState<'naming' | 'phrase' | 'notify' | 'account' | 'about'>('naming')
   const [naming, setNaming] = useState<NamingSettings | null>(null)
   const [phrase, setPhrase] = useState<PhraseSettings | null>(null)
   const [version, setVersion] = useState('')
   const [savedTip, setSavedTip] = useState(false)
   const [actCode, setActCode] = useState<string | null>(null)
+  // 「新产物提醒」：各账号已识别项目 + 已开启提醒的项目 + 账号名映射
+  const [notify, setNotify] = useState<NotifyProjectsData | null>(null)
+  const [accNames, setAccNames] = useState<Record<string, string>>({})
   const tipTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(() => {
@@ -226,6 +230,12 @@ function SettingsContent({ onClose }: { onClose: () => void }) {
       setVersion(s.version ?? '')
     })
     void api.authStatus().then((s) => setActCode(s.activated ? s.code : null))
+    void api.listAccounts().then((list) => {
+      const m: Record<string, string> = {}
+      for (const a of list) m[a.id] = a.name
+      setAccNames(m)
+    })
+    void api.getNotifyProjects().then(setNotify)
     return () => {
       if (tipTimer.current) clearTimeout(tipTimer.current)
     }
@@ -257,6 +267,36 @@ function SettingsContent({ onClose }: { onClose: () => void }) {
     void api.setPhraseSettings(next).then(flashSaved)
   }
 
+  // 总开关：开=项目里全部提醒；关=只提醒白名单里的项目
+  const toggleNotifyAll = (on: boolean): void => {
+    setNotify((prev) => (prev ? { ...prev, notifyAll: on } : prev))
+    void api.setNotifyAll(on).then(flashSaved)
+  }
+
+  // 白名单增删：先本地更新再提交（主进程会推送同步到主窗口）
+  const addNotifyName = (acc: string, name: string): void => {
+    const n = name.trim()
+    if (!n) return
+    setNotify((prev) => {
+      if (!prev) return prev
+      const list = (prev.enabled[acc] ?? []).includes(n)
+        ? (prev.enabled[acc] ?? [])
+        : [...(prev.enabled[acc] ?? []), n]
+      return { ...prev, enabled: { ...prev.enabled, [acc]: list } }
+    })
+    void api.addNotifyProject(acc, n).then(flashSaved)
+  }
+  const removeNotifyName = (acc: string, name: string): void => {
+    setNotify((prev) => {
+      if (!prev) return prev
+      return {
+        ...prev,
+        enabled: { ...prev.enabled, [acc]: (prev.enabled[acc] ?? []).filter((x) => x !== name) }
+      }
+    })
+    void api.removeNotifyProject(acc, name).then(flashSaved)
+  }
+
   if (!naming || !phrase) return null
 
   const tpl =
@@ -280,6 +320,9 @@ function SettingsContent({ onClose }: { onClose: () => void }) {
             </button>
             <button className={tab === 'phrase' ? 'on' : ''} onClick={() => setTab('phrase')}>
               快捷短语
+            </button>
+            <button className={tab === 'notify' ? 'on' : ''} onClick={() => setTab('notify')}>
+              新产物提醒
             </button>
             <button className={tab === 'account' ? 'on' : ''} onClick={() => setTab('account')}>
               账号
@@ -403,6 +446,74 @@ function SettingsContent({ onClose }: { onClose: () => void }) {
                   >
                     恢复默认
                   </button>
+                </div>
+              </>
+            )}
+            {tab === 'notify' && (
+              <>
+                <p className="settings-desc">
+                  项目里的对话产出新图片 / 视频时按下方规则提醒；不在任何项目里的对话始终提醒。
+                </p>
+                {notify && (
+                  <label className={`settings-opt ${notify.notifyAll ? 'on' : ''}`}>
+                    <input
+                      type="checkbox"
+                      checked={notify.notifyAll}
+                      onChange={(e) => toggleNotifyAll(e.target.checked)}
+                    />
+                    <span className="opt-main">
+                      <span className="opt-label">项目新产物提醒（总开关）</span>
+                      <span className="opt-desc">
+                        开启：所有项目的新产物都提醒；关闭：只提醒下方手动添加的项目
+                      </span>
+                    </span>
+                  </label>
+                )}
+                {notify &&
+                  Object.entries(accNames).map(([acc, accName]) => {
+                    const names = notify.enabled[acc] ?? []
+                    const disabled = notify.notifyAll
+                    return (
+                      <div key={acc} className="notify-acc">
+                        <div className="settings-group">{accName} 的提醒项目</div>
+                        <div className="notify-list">
+                          {names.length === 0 && (
+                            <span className="notify-empty">
+                              {disabled ? '总开关开启，全部提醒' : '暂无，添加项目名后才会提醒'}
+                            </span>
+                          )}
+                          {names.map((n) => (
+                            <span key={n} className="notify-chip" title={n}>
+                              <span>{n}</span>
+                              {!disabled && (
+                                <button
+                                  type="button"
+                                  title="移除"
+                                  onClick={() => removeNotifyName(acc, n)}
+                                >
+                                  ×
+                                </button>
+                              )}
+                            </span>
+                          ))}
+                        </div>
+                        <input
+                          className="settings-input"
+                          placeholder="输入项目名，回车添加（与豆包里显示的名称一致）"
+                          disabled={disabled}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              const el = e.target as HTMLInputElement
+                              addNotifyName(acc, el.value)
+                              el.value = ''
+                            }
+                          }}
+                        />
+                      </div>
+                    )
+                  })}
+                <div className="settings-hint">
+                  白名单按项目名匹配（与产物角标显示的项目名一致）；项目名未识别出来的新产物不会提醒。
                 </div>
               </>
             )}
@@ -631,6 +742,13 @@ export default function App() {
   const [downloads, setDownloads] = useState<DownloadEvent[]>([])
   const [artToasts, setArtToasts] = useState<ArtifactItem[]>([])
   const [attaches, setAttaches] = useState<AttachEvent[]>([])
+  // 项目提醒配置（toast 过滤用）；null=尚未加载完成，放行避免漏提醒
+  const [notifyCfg, setNotifyCfg] = useState<{
+    notifyAll: boolean
+    enabled: Record<string, string[]>
+  } | null>(null)
+  const notifyRef = useRef<{ notifyAll: boolean; enabled: Record<string, string[]> } | null>(null)
+  notifyRef.current = notifyCfg
   const [phrases, setPhrases] = useState<Phrase[]>([])
   const [phraseText, setPhraseText] = useState('')
   const [phraseEditId, setPhraseEditId] = useState<string | null>(null)
@@ -720,6 +838,9 @@ export default function App() {
       setTabs(t.tabs)
       setActiveId(t.activeId)
     })
+    // 项目提醒配置：初始拉一次，设置面板改动后由主进程推送
+    api.getNotifyProjects().then((d) => setNotifyCfg({ notifyAll: d.notifyAll, enabled: d.enabled }))
+    const offNP = api.onNotifyProjects((d) => setNotifyCfg(d))
     const offA = api.onAccounts((d) => setAccounts(d as Account[]))
     const offArt = api.onArtifactEvent((raw) => {
       const item = raw as ArtifactItem
@@ -731,9 +852,15 @@ export default function App() {
       const item = raw as ArtifactItem
       setArtifacts((prev) => prev.map((x) => (x.id === item.id ? item : x)))
     })
-    // 刚生成的新产物 → toast 提醒（历史回放的产物走 artifact:event，不触发这个通道）
+    // 刚生成的新产物 → toast 提醒（历史回放的产物走 artifact:event，不触发这个通道）；
+    // 项目对话：总开关关时只弹白名单项目（按项目名匹配；配置未加载完成时放行）
     const offArtN = api.onArtifactNew((raw) => {
       const item = raw as ArtifactItem
+      const cfg = notifyRef.current
+      if (item.projectId && cfg && !cfg.notifyAll) {
+        const names = cfg.enabled[item.accountId] ?? []
+        if (!item.projectName || !names.includes(item.projectName)) return
+      }
       setArtToasts((prev) => (prev.some((x) => x.id === item.id) ? prev : [...prev, item]))
       const t = setTimeout(() => {
         setArtToasts((prev) => prev.filter((x) => x.id !== item.id))
@@ -803,6 +930,7 @@ export default function App() {
       offArtN()
       offArtC()
       offAt()
+      offNP()
       timers.forEach(clearTimeout)
       ro.disconnect()
     }

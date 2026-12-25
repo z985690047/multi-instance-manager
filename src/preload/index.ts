@@ -22,6 +22,12 @@ contextBridge.exposeInMainWorld('api', {
   listArtifacts: () => ipcRenderer.invoke('artifacts:list'),
   downloadArtifact: (id: string) => ipcRenderer.invoke('artifacts:download', id),
   clearArtifacts: () => ipcRenderer.send('artifacts:clear'),
+  getNotifyProjects: () => ipcRenderer.invoke('notify:projects'),
+  addNotifyProject: (accountId: string, name: string) =>
+    ipcRenderer.invoke('notify:add-project', { accountId, name }),
+  removeNotifyProject: (accountId: string, name: string) =>
+    ipcRenderer.invoke('notify:remove-project', { accountId, name }),
+  setNotifyAll: (enabled: boolean) => ipcRenderer.invoke('notify:set-all', enabled),
   confirm: (message: string) => ipcRenderer.invoke('app:confirm', message),
   attachFromUrl: (accountId: string, url: string, target?: 'chat' | 'task') =>
     ipcRenderer.invoke('attach:from-url', { accountId, url, target }),
@@ -68,5 +74,7 @@ contextBridge.exposeInMainWorld('api', {
   onArtifactNew: (cb: (data: unknown) => void): Unsubscribe => subscribe('artifact:new', cb),
   onArtifactUpdate: (cb: (data: unknown) => void): Unsubscribe => subscribe('artifact:update', cb),
   onArtifactCleared: (cb: () => void): Unsubscribe => subscribe('artifact:cleared', () => cb()),
-  onAttach: (cb: (data: unknown) => void): Unsubscribe => subscribe('attach:event', cb)
+  onAttach: (cb: (data: unknown) => void): Unsubscribe => subscribe('attach:event', cb),
+  onNotifyProjects: (cb: (data: unknown) => void): Unsubscribe =>
+    subscribe('state:notifyProjects', cb)
 })

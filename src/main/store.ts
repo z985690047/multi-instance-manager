@@ -171,6 +171,10 @@ export interface AppSettings {
   naming: NamingSettings
   phrase: PhraseSettings
   auth: AuthSettings
+  /** 项目新产物提醒总开关：开启=项目里全部提醒（默认）；关闭=只提醒 notifyProjects 里勾选的项目 */
+  notifyAll: boolean
+  /** 项目新产物提醒：accountId -> 开启提醒的项目 id 列表；notifyAll 开启时不生效 */
+  notifyProjects: Record<string, string[]>
 }
 
 /** 登录服务器地址（登录页可改） */
@@ -179,6 +183,18 @@ export interface AuthSettings {
 }
 
 const NAMING_MODES: NamingMode[] = ['filename', 'prefix', 'dated', 'custom']
+
+/** 清洗项目提醒配置：只保留 accountId -> 去重后的 projectId 字符串数组 */
+function sanitizeNotifyProjects(raw: unknown): Record<string, string[]> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const out: Record<string, string[]> = {}
+  for (const [acc, list] of Object.entries(raw as Record<string, unknown>)) {
+    if (!Array.isArray(list)) continue
+    const ids = [...new Set(list.filter((x): x is string => typeof x === 'string' && !!x))]
+    if (ids.length) out[acc] = ids
+  }
+  return out
+}
 
 /** 全局应用设置：settings.json 单文件持久化（同步文件命名规则 + 快捷短语填入规则） */
 export class SettingsStore {
@@ -208,13 +224,17 @@ export class SettingsStore {
         auth: {
           serverUrl:
             typeof au?.serverUrl === 'string' && au.serverUrl.trim() ? au.serverUrl.trim() : AUTH_SERVER_DEFAULT
-        }
+        },
+        notifyAll: raw?.notifyAll !== false,
+        notifyProjects: sanitizeNotifyProjects(raw?.notifyProjects)
       }
     } catch {
       return {
         naming: { mode: 'filename', custom: '' },
         phrase: { mode: 'append', autoSend: false },
-        auth: { serverUrl: AUTH_SERVER_DEFAULT }
+        auth: { serverUrl: AUTH_SERVER_DEFAULT },
+        notifyAll: true,
+        notifyProjects: {}
       }
     }
   }
@@ -226,7 +246,9 @@ export class SettingsStore {
         custom: naming.custom.replace(/[\r\n]/g, '').trim().slice(0, 100)
       },
       phrase: this.settings.phrase,
-      auth: this.settings.auth
+      auth: this.settings.auth,
+      notifyAll: this.settings.notifyAll,
+      notifyProjects: this.settings.notifyProjects
     }
     this.save()
     return this.settings
@@ -239,7 +261,35 @@ export class SettingsStore {
         mode: PHRASE_MODES.includes(phrase.mode) ? phrase.mode : 'append',
         autoSend: phrase.autoSend === true
       },
-      auth: this.settings.auth
+      auth: this.settings.auth,
+      notifyAll: this.settings.notifyAll,
+      notifyProjects: this.settings.notifyProjects
+    }
+    this.save()
+    return this.settings
+  }
+
+  /** 整体替换项目提醒配置（入口已按账号/项目整理成合法结构） */
+  updateNotifyProjects(p: Record<string, string[]>): AppSettings {
+    this.settings = {
+      naming: this.settings.naming,
+      phrase: this.settings.phrase,
+      auth: this.settings.auth,
+      notifyAll: this.settings.notifyAll,
+      notifyProjects: sanitizeNotifyProjects(p)
+    }
+    this.save()
+    return this.settings
+  }
+
+  /** 项目提醒总开关 */
+  updateNotifyAll(on: boolean): AppSettings {
+    this.settings = {
+      naming: this.settings.naming,
+      phrase: this.settings.phrase,
+      auth: this.settings.auth,
+      notifyAll: on === true,
+      notifyProjects: this.settings.notifyProjects
     }
     this.save()
     return this.settings

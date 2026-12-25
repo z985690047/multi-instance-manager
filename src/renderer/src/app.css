@@ -724,6 +724,58 @@ textarea {
 }
 
 /* ---------- 同步文件（独立窗口，hash #sync）：框架复用设置窗口样式，仅表单部分独立 ---------- */
+/* 设置-新产物提醒：账号分组间距 */
+.notify-acc {
+  margin-bottom: 18px;
+}
+.notify-acc .settings-input {
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 8px;
+}
+/* 白名单标签列表 */
+.notify-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+  min-height: 20px;
+}
+.notify-empty {
+  font-size: 12px;
+  color: var(--muted, #8a8f99);
+}
+.notify-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px 3px 10px;
+  border-radius: 999px;
+  background: var(--accent-bg, rgba(56, 120, 255, 0.1));
+  color: var(--accent, #3878ff);
+  font-size: 12px;
+  max-width: 100%;
+}
+.notify-chip span,
+.notify-chip b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.notify-chip button {
+  border: none;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 4px;
+  opacity: 0.7;
+}
+.notify-chip button:hover {
+  opacity: 1;
+}
+
 .sync-form {
   flex: 1;
   min-height: 0;
