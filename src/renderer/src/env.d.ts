@@ -117,6 +117,17 @@ export interface NotifyProjectsData {
   enabled: Record<string, string[]>
 }
 
+/** 在线更新状态快照（update:event 全量推送 + update:status 拉取） */
+export interface UpdateSnapshot {
+  status: 'idle' | 'checking' | 'none' | 'available' | 'downloading' | 'ready' | 'downloaded' | 'error'
+  current: string
+  latest: string | null
+  notes: string | null
+  received: number
+  total: number
+  error: string | null
+}
+
 export interface Api {
   platform: NodeJS.Platform | string
   listAccounts(): Promise<Account[]>
@@ -179,6 +190,16 @@ export interface Api {
   enterApp(): void
   /** 激活窗右上角 ×：放弃激活退出应用 */
   quitAuth(): void
+  /** 手动检查更新（设置页「关于」触发） */
+  checkForUpdates(): Promise<UpdateSnapshot>
+  /** 当前更新状态快照（页面初始化拉取，避免事件错过） */
+  updateSnapshot(): Promise<UpdateSnapshot>
+  /** 开始下载新版本（Windows 静默自动装；mac 下载 dmg） */
+  downloadUpdate(): Promise<UpdateSnapshot>
+  /** 执行安装：Windows 重启静默安装；mac 打开已下载的 dmg */
+  installUpdate(): void
+  /** 更新状态推送（检查/下载/就绪/错误全量快照） */
+  onUpdate(cb: (data: UpdateSnapshot) => void): () => void
   onAccounts(cb: (data: Account[]) => void): () => void
   onTabs(cb: (data: TabInfo) => void): () => void
   onPresence(cb: (data: Record<string, Presence>) => void): () => void

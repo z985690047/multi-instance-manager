@@ -1,9 +1,15 @@
-import { defineConfig } from 'electron-vite'
+import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 
 export default defineConfig({
-  main: {},
-  preload: {},
+  // electron-updater（dependencies）必须外置为运行时 require：其内部依赖动态
+  // require 与自身 node_modules 结构，inline 进 bundle 会在运行时出错
+  main: {
+    plugins: [externalizeDepsPlugin()]
+  },
+  preload: {
+    plugins: [externalizeDepsPlugin()]
+  },
   renderer: {
     plugins: [react()],
     server: {

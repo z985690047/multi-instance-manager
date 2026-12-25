@@ -638,6 +638,43 @@ textarea {
   }
 }
 
+/* ---------- 应用更新提示 ---------- */
+.toast.upd .toast-reason.upd-notes {
+  color: var(--text-2);
+}
+
+.toast-upd-close {
+  flex: none;
+  border: none;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 14px;
+  line-height: 1;
+  padding: 2px 4px;
+  cursor: pointer;
+  border-radius: 4px;
+}
+
+.toast-upd-close:hover {
+  color: var(--text);
+  background: rgba(31, 35, 41, 0.06);
+}
+
+.toast-upd-btn {
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 14px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.toast-upd-btn:hover {
+  filter: brightness(0.94);
+}
+
 /* ---------- 产物面板开关 ---------- */
 .panel-toggle {
   -webkit-app-region: no-drag;
@@ -1918,6 +1955,42 @@ textarea {
   font-size: 12px;
   color: var(--text-2);
   line-height: 1.7;
+}
+
+/* 关于页：检查更新 */
+.about-update {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.about-upd-state {
+  font-size: 12px;
+  color: var(--text);
+  line-height: 1.6;
+}
+
+.about-upd-btn {
+  flex: none;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 12px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.about-upd-btn:hover {
+  filter: brightness(0.94);
+}
+
+.about-upd-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 /* ---------- 登录门禁 ---------- */

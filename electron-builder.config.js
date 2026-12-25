@@ -7,9 +7,17 @@ module.exports = {
   appId: 'com.doubao.multi-manager',
   // 打包后的应用名（.app 名称、菜单栏、Dock、关于面板）
   productName: '豆包多开管理器',
+  // 更新源：electron-updater（Windows）运行时读取打包内 app-update.yml 获取此地址；
+  // latest.yml / version.json 由 publish.sh 发布时上传到该目录
+  publish: {
+    provider: 'generic',
+    url: 'https://nas.hnluchuan.com:18899/updates'
+  },
   mac: {
     icon: 'build/icon.icns',
     artifactName: 'doubao-multi-manager-${version}-${arch}.${ext}',
+    // 仅 dmg（mac 更新走「下载 dmg → 手动拖拽」，不需要 electron-updater 的 zip target）
+    target: [{ target: 'dmg', arch: ['arm64', 'x64'] }],
     // 跳过 electron-builder 自带的证书签名流程，改由 afterPack 钩子做 ad-hoc 签名
     identity: null,
   },

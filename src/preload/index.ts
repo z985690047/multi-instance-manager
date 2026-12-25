@@ -56,6 +56,11 @@ contextBridge.exposeInMainWorld('api', {
   // 激活门禁
   authStatus: () => ipcRenderer.invoke('auth:status'),
   activate: (code: string) => ipcRenderer.invoke('auth:activate', { code }),
+  // 在线更新
+  checkForUpdates: () => ipcRenderer.invoke('update:check'),
+  updateSnapshot: () => ipcRenderer.invoke('update:status'),
+  downloadUpdate: () => ipcRenderer.invoke('update:download'),
+  installUpdate: () => ipcRenderer.invoke('update:install'),
   /** 启动在线校验结果推送：'unbound'（已解绑）| 'offline'（网络不可达） */
   onVerifyResult: (cb: (r: 'unbound' | 'offline') => void) => {
     const h = (_e: Electron.IpcRendererEvent, r: 'unbound' | 'offline'): void => cb(r)
@@ -75,6 +80,7 @@ contextBridge.exposeInMainWorld('api', {
   onArtifactUpdate: (cb: (data: unknown) => void): Unsubscribe => subscribe('artifact:update', cb),
   onArtifactCleared: (cb: () => void): Unsubscribe => subscribe('artifact:cleared', () => cb()),
   onAttach: (cb: (data: unknown) => void): Unsubscribe => subscribe('attach:event', cb),
+  onUpdate: (cb: (data: unknown) => void): Unsubscribe => subscribe('update:event', cb),
   onNotifyProjects: (cb: (data: unknown) => void): Unsubscribe =>
     subscribe('state:notifyProjects', cb)
 })

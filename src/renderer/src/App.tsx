@@ -11,7 +11,8 @@ import type {
   PhraseInsertMode,
   PhraseSettings,
   Presence,
-  TabInfo
+  TabInfo,
+  UpdateSnapshot
 } from './env.d'
 
 const PRESENCE_META: Record<Presence, { label: string; className: string }> = {
@@ -218,6 +219,8 @@ function SettingsContent({ onClose }: { onClose: () => void }) {
   const [version, setVersion] = useState('')
   const [savedTip, setSavedTip] = useState(false)
   const [actCode, setActCode] = useState<string | null>(null)
+  // 在线更新状态（关于页展示与操作）
+  const [upSnap, setUpSnap] = useState<UpdateSnapshot | null>(null)
   // 「新产物提醒」：各账号已识别项目 + 已开启提醒的项目 + 账号名映射
   const [notify, setNotify] = useState<NotifyProjectsData | null>(null)
   const [accNames, setAccNames] = useState<Record<string, string>>({})
@@ -236,8 +239,12 @@ function SettingsContent({ onClose }: { onClose: () => void }) {
       setAccNames(m)
     })
     void api.getNotifyProjects().then(setNotify)
+    // 更新状态：初始拉取快照（事件可能先于订阅），再订阅后续推送
+    void api.updateSnapshot().then(setUpSnap)
+    const offUpd = api.onUpdate(setUpSnap)
     return () => {
       if (tipTimer.current) clearTimeout(tipTimer.current)
+      offUpd()
     }
   }, [api])
 
@@ -298,6 +305,39 @@ function SettingsContent({ onClose }: { onClose: () => void }) {
   }
 
   if (!naming || !phrase) return null
+
+  // 关于页更新状态文案与操作按钮
+  const updPct =
+    upSnap && upSnap.total > 0 ? Math.round((upSnap.received / upSnap.total) * 100) : null
+  const doCheck = (): void => void api.checkForUpdates()
+  const doDownload = (): void => void api.downloadUpdate()
+  let updState = '点击「检查更新」获取最新版本'
+  let updBtn: { label: string; fn: () => void } | null = { label: '检查更新', fn: doCheck }
+  if (upSnap) {
+    if (upSnap.status === 'checking') {
+      updState = '正在检查更新…'
+      updBtn = null
+    } else if (upSnap.status === 'none') {
+      updState = '已是最新版本'
+    } else if (upSnap.status === 'available') {
+      updState = `发现新版本 ${upSnap.latest}`
+      updBtn = { label: '立即更新', fn: doDownload }
+    } else if (upSnap.status === 'downloading') {
+      updState = updPct !== null ? `正在下载新版本 ${upSnap.latest}（${updPct}%）` : '正在下载新版本…'
+      updBtn = null
+    } else if (upSnap.status === 'ready') {
+      updState = '安装包已下载，打开后拖入「应用程序」完成安装'
+      updBtn = { label: '打开安装包', fn: () => api.installUpdate() }
+    } else if (upSnap.status === 'downloaded') {
+      updState = `新版本 ${upSnap.latest} 已就绪，重启后自动完成安装`
+      updBtn = { label: '重启并安装', fn: () => api.installUpdate() }
+    } else if (upSnap.status === 'error') {
+      updState = upSnap.error || '操作失败'
+      updBtn = upSnap.latest
+        ? { label: '重试下载', fn: doDownload }
+        : { label: '重试检查', fn: doCheck }
+    }
+  }
 
   const tpl =
     naming.mode === 'custom'
@@ -530,6 +570,14 @@ function SettingsContent({ onClose }: { onClose: () => void }) {
               <div className="settings-about">
                 <div className="about-name">豆包多开管理器</div>
                 <div className="about-ver">版本 {version || '—'}</div>
+                <div className="about-update">
+                  <span className="about-upd-state">{updState}</span>
+                  {updBtn && (
+                    <button className="about-upd-btn" onClick={updBtn.fn}>
+                      {updBtn.label}
+                    </button>
+                  )}
+                </div>
                 <p>多账号豆包桌面端管理工具：账号多开、文件同步、素材与产物面板。</p>
               </div>
             )}
@@ -740,6 +788,9 @@ export default function App() {
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editName, setEditName] = useState('')
   const [downloads, setDownloads] = useState<DownloadEvent[]>([])
+  // 应用更新：toast 展示与操作；updDismissed 记录用户已关闭的「状态:版本」组合，避免定时检查重复打扰
+  const [updateSnap, setUpdateSnap] = useState<UpdateSnapshot | null>(null)
+  const [updDismissed, setUpdDismissed] = useState<string | null>(null)
   const [artToasts, setArtToasts] = useState<ArtifactItem[]>([])
   const [attaches, setAttaches] = useState<AttachEvent[]>([])
   // 项目提醒配置（toast 过滤用）；null=尚未加载完成，放行避免漏提醒
@@ -817,6 +868,12 @@ export default function App() {
     setPanelTab('preview')
   }
   const pvIdx = artifacts.findIndex((x) => x.id === pvItem?.id)
+
+  // 应用更新 toast：初始拉快照（事件可能先于订阅），再订阅推送
+  useEffect(() => {
+    api.updateSnapshot().then(setUpdateSnap)
+    return api.onUpdate(setUpdateSnap)
+  }, [])
 
   // 预览视频进入原生全屏时，临时移除豆包 WebContentsView（原生视图永远盖住 DOM 全屏层），退出全屏时再挂回
   useEffect(() => {
@@ -1590,8 +1647,77 @@ const handleAdd = async (): Promise<void> => {
         )}
       </div>
 
-      {/* 右下角：新产物提醒 + 下载提示 */}
+      {/* 右下角：新产物提醒 + 下载提示 + 应用更新提示 */}
       <div className="toast-area">
+        {(() => {
+          const s = updateSnap
+          if (!s) return null
+          const key = `${s.status}:${s.latest ?? ''}`
+          // available 由用户关闭后不重复弹（定时检查会重推同状态）；检查失败只在设置页反馈
+          const toastable =
+            ['available', 'downloading', 'ready', 'downloaded'].includes(s.status) ||
+            (s.status === 'error' && !!s.latest)
+          if (!toastable || updDismissed === key) return null
+          const pct = s.total > 0 ? Math.round((s.received / s.total) * 100) : null
+          const iconCls =
+            s.status === 'error' ? 'err' : s.status === 'available' ? 'up' : s.status === 'downloading' ? 'run' : 'ok'
+          const iconChar =
+            s.status === 'error' ? '!' : s.status === 'available' ? '⬆' : s.status === 'downloading' ? '↓' : '✓'
+          const name =
+            s.status === 'available'
+              ? `发现新版本 ${s.latest}`
+              : s.status === 'downloading'
+                ? `正在下载新版本 ${s.latest ?? ''}`
+                : s.status === 'ready'
+                  ? '安装包已就绪'
+                  : s.status === 'downloaded'
+                    ? `新版本 ${s.latest ?? ''} 已就绪`
+                    : '更新下载失败'
+          const meta =
+            s.status === 'downloading' ? (pct !== null ? `${pct}%` : '下载中…') : s.status === 'available' ? '可更新' : s.status === 'error' ? '失败' : '待安装'
+          let action: { label: string; fn: () => void } | null = null
+          if (s.status === 'available') action = { label: '立即更新', fn: () => void api.downloadUpdate() }
+          else if (s.status === 'ready' || s.status === 'downloaded') action = { label: s.status === 'ready' ? '打开安装包' : '重启并安装', fn: () => api.installUpdate() }
+          else if (s.status === 'error') action = { label: '重试', fn: () => void api.downloadUpdate() }
+          return (
+            <div className={`toast upd ${s.status === 'error' ? 'failed' : ''}`}>
+              <div className="toast-row">
+                <span className={`toast-icon ${iconCls}`}>{iconChar}</span>
+                <span className="toast-name">{name}</span>
+                <span className="toast-meta">{meta}</span>
+                <button
+                  className="toast-upd-close"
+                  title="关闭"
+                  onClick={() => setUpdDismissed(key)}
+                >
+                  ×
+                </button>
+              </div>
+              {s.status === 'available' && s.notes && <div className="toast-reason upd-notes">{s.notes}</div>}
+              {s.status === 'error' && s.error && <div className="toast-reason">{s.error}</div>}
+              {s.status === 'downloading' && (
+                <>
+                  <div className={`toast-bar${pct === null ? ' indeterminate' : ''}`}>
+                    <i style={pct !== null ? { width: `${pct}%` } : undefined} />
+                  </div>
+                  <div className="toast-foot">
+                    <span className="toast-bytes">
+                      {s.total > 0 ? `${fmtBytes(s.received)} / ${fmtBytes(s.total)}` : `已下载 ${fmtBytes(s.received)}`}
+                    </span>
+                  </div>
+                </>
+              )}
+              {action && (
+                <div className="toast-foot">
+                  <span />
+                  <button className="toast-upd-btn" onClick={action.fn}>
+                    {action.label}
+                  </button>
+                </div>
+              )}
+            </div>
+          )
+        })()}
         {artToasts.map((item) => (
           <div
             key={item.id}

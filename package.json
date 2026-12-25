@@ -1,6 +1,6 @@
 {
   "name": "doubao-multi-manager",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "豆包多账号多开管理器",
   "main": "out/main/index.js",
   "scripts": {
@@ -16,12 +16,15 @@
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.4",
     "electron": "^33.2.0",
-    "electron-vite": "^2.3.0",
     "electron-builder": "^25.1.8",
-    "typescript": "^5.6.3",
-    "vite": "^5.4.11",
+    "electron-vite": "^2.3.0",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11"
   },
-  "allowScripts": {}
+  "allowScripts": {},
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  }
 }

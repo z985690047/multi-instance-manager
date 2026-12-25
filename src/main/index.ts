@@ -9,6 +9,7 @@ import { createTray, setTrayAlert, setTrayOpenHandler } from './tray'
 import { ArtifactManager } from './artifacts'
 import { AttachmentManager, PASTE_TEXT_INTO_EDITOR } from './attach'
 import { IS_MAC } from './platform'
+import { registerUpdaterIpc, UpdateManager, type UpdateSnapshot } from './updater'
 
 // electron.d.ts 里 App 是全局命名空间 Electron 下的接口（模块 'electron' 只是
 // `export = Electron.CrossProcessExports`），所以必须合并到 Electron.App，
@@ -61,6 +62,7 @@ let auth: ActivationStore
 let manager: ViewManager
 let artifacts: ArtifactManager
 let attachment: AttachmentManager
+let updater: UpdateManager
 let streamLog: string
 
 function dlog(s: string): void {
@@ -69,6 +71,12 @@ function dlog(s: string): void {
   } catch {
     // ignore
   }
+}
+
+/** 更新状态推送：主窗口 toast 与设置窗口「关于」页都消费 */
+function pushUpdate(snap: UpdateSnapshot): void {
+  if (win && !win.isDestroyed()) win.webContents.send('update:event', snap)
+  if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send('update:event', snap)
 }
 
 function createWindow(): BrowserWindow {
@@ -420,6 +428,10 @@ function startMainApp(): void {
   })
 
   registerIpc()
+  // 在线更新：启动 30 秒后首查 + 每 6 小时定时检查（静默），手动检查走 update:check
+  updater = new UpdateManager(pushUpdate)
+  updater.startSchedule()
+  registerUpdaterIpc(updater)
   createTray(() => {
     if (!win) return
     win.isVisible() && !win.isMinimized() ? win.hide() : (win.show(), win.focus())
@@ -714,6 +726,7 @@ if (!gotLock) {
 
   app.on('before-quit', () => {
     app.isQuitting = true
+    updater?.stopSchedule()
   })
 
   app.on('window-all-closed', () => {
