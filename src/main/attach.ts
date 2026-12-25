@@ -831,22 +831,40 @@ const ATTACHMENT_UPLOAD_STATE = `(() => {
 })()`
 
 /**
+ * 侧栏是否展开：豆包收起侧栏不是压窄容器，而是整体平移出视口（rect.x 为负、宽度不变），
+ * 所以判定必须看容器右缘是否进入视口（right > 60）；未渲染同样视为未展开。
+ */
+const SIDEBAR_WIDE_CHECK = `(() => {
+  const side = document.querySelector('[data-testid="chat_route_layout_leftside_nav"], [data-testid="flow_chat_sidebar"], [data-testid="chat_list_wrapper"]');
+  if (!side) return false;
+  const r = side.getBoundingClientRect();
+  return r.width > 150 && r.right > 60;
+})()`
+
+/**
  * 侧栏可导航条目列表（保存普通模式草稿用）：
  * 输入区有内容时点「新工作任务」会把草稿存成工作模式；实测点侧栏任意对话条目或
  * 功能菜单（工作台/资料库等）都会把当前内容保存为普通模式草稿并切换过去。
  * 优先历史对话条目（点击后 URL 变为 /chat/<id>），菜单兜底（历史对话可能为空），
  * 草稿条目（标题带「[草稿]」前缀）靠后；排除「新对话/新工作任务/创建新项目」。
+ * 侧栏收起（容器平移出视口）时条目都在屏幕外，点击坐标无效，必须返回空走展开逻辑；
+ * 可见性判定同时要求元素完整落在视口内。
  */
 const FIND_SIDEBAR_TARGETS = `(() => {
   const norm = (s) => (s || '').replace(/\\s+/g, '');
-  const visible = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 };
+  const inView = (el) => {
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && r.x >= 0 && r.right <= window.innerWidth && r.y >= 0 && r.bottom <= window.innerHeight;
+  };
   const side = document.querySelector('[data-testid="chat_route_layout_leftside_nav"], [data-testid="flow_chat_sidebar"], [data-testid="chat_list_wrapper"]');
-  const root = side || document.body;
+  if (!side) return [];
+  const sr = side.getBoundingClientRect();
+  if (sr.width <= 150 || sr.right <= 60) return [];
   const EXCLUDE = ['新对话', '新工作任务', '创建新项目'];
   const seen = new Set();
   const out = [];
-  for (const el of root.querySelectorAll('[data-testid="conversation-list-v2-item"], a[href], [role="menuitem"], button')) {
-    if (!visible(el)) continue;
+  for (const el of side.querySelectorAll('[data-testid="conversation-list-v2-item"], a[href], [role="menuitem"], button')) {
+    if (!inView(el)) continue;
     const r = el.getBoundingClientRect();
     const key = Math.round(r.x) + ':' + Math.round(r.y);
     if (seen.has(key)) continue;
@@ -859,6 +877,30 @@ const FIND_SIDEBAR_TARGETS = `(() => {
   }
   const w = (c) => (c.draft ? 2 : c.conv ? 0 : 1);
   return out.sort((a, b) => w(a) - w(b));
+})()`
+
+/**
+ * 左上角侧栏展开按钮（⌘B 快捷键无效时的兜底入口）：
+ * 只在视口左上角小区域内找可点击元素，带侧栏相关 aria/title 的优先、图标尺寸优先，
+ * 排除「新对话/新工作任务」与屏幕外元素；命中与否靠点击后侧栏宽度重查验证。
+ */
+const FIND_SIDEBAR_TOGGLE = `(() => {
+  const norm = (s) => (s || '').replace(/\\s+/g, '');
+  const visible = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 };
+  const out = [];
+  for (const el of document.querySelectorAll('button, [role="button"], [aria-label], [title]')) {
+    if (!visible(el)) continue;
+    const r = el.getBoundingClientRect();
+    if (r.x < 0 || r.y < 0 || r.x > 160 || r.y > 110) continue;
+    const label = norm((el.getAttribute('aria-label') || '') + (el.getAttribute('title') || ''));
+    if (label.includes('新对话') || label.includes('新工作任务')) continue;
+    const area = r.width * r.height;
+    if (area < 40 || area > 2500) continue;
+    const prio = /侧栏|边栏|sidebar|收起|展开|菜单/.test(label) ? 0 : 1;
+    out.push({ label: (label || norm(el.textContent)).slice(0, 20), x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), prio, area });
+  }
+  out.sort((a, b) => (a.prio - b.prio) || (a.area - b.area));
+  return out.slice(0, 4);
 })()`
 
 /** 侧栏「新对话」入口：class 含 nav-link-，文案「新对话」（快捷键 ⇧⌘K） */
@@ -1059,6 +1101,13 @@ export class AttachmentManager {
     }
     if ((await triggerShortcut()) && (await waitReady(SHORTCUT_TIMEOUT, 'shortcut'))) return
     this.dlog(jobId, accountId, '[new-task] shortcut unavailable or no effect, fallback to click')
+    // 「新工作任务」按钮在侧栏内，收起时点不到：先尝试展开
+    if ((await this.evalJs<boolean>(wc, SIDEBAR_WIDE_CHECK)) !== true) {
+      this.dlog(jobId, accountId, '[new-task] sidebar collapsed, expanding before click')
+      if (!(await this.ensureSidebarVisible(wc, jobId, accountId, signal))) {
+        throw new Error('未能切换到新工作任务：侧栏收起且无法自动展开，请手动展开侧栏后重试')
+      }
+    }
 
     let candidates: NewTaskCandidate[] = []
     try {
@@ -1251,6 +1300,13 @@ export class AttachmentManager {
     }
     if ((await triggerShortcut()) && (await waitReady(SHORTCUT_TIMEOUT, 'shortcut'))) return
     this.dlog(jobId, accountId, '[new-chat] shortcut unavailable or no effect, fallback to click')
+    // 「新对话」按钮在侧栏内，收起时点不到：先尝试展开
+    if ((await this.evalJs<boolean>(wc, SIDEBAR_WIDE_CHECK)) !== true) {
+      this.dlog(jobId, accountId, '[new-chat] sidebar collapsed, expanding before click')
+      if (!(await this.ensureSidebarVisible(wc, jobId, accountId, signal))) {
+        throw new Error('未能切换到新对话：侧栏收起且无法自动展开，请手动展开侧栏后重试')
+      }
+    }
 
     let candidates: NewTaskCandidate[] = []
     try {
@@ -1422,7 +1478,8 @@ export class AttachmentManager {
    * 通过点击侧栏条目保存当前普通模式草稿：
    * 输入区有内容时点「新工作任务」会把草稿存成工作模式；实测点侧栏任意对话条目或
    * 功能菜单都会把当前内容保存为普通模式草稿并切换过去。优先历史对话条目，菜单兜底
-   * （历史对话可能为空）；侧栏被收起时先用 ⌘B（win Ctrl+B）展开，结束前按原样恢复。
+   * （历史对话可能为空）；候选为空或全部无效时先尝试展开收起的侧栏（⌘B + 点展开按钮），
+   * 失败报错前把侧栏恢复为收起状态；成功路径保持侧栏展开（后续「新对话」按钮需要它）。
    * 导航成功以 path 变化为准（对话条目 -> /chat/<id>，菜单 -> 功能页），不要求编辑器就绪。
    */
   private async saveDraftViaSidebar(
@@ -1432,7 +1489,9 @@ export class AttachmentManager {
     signal: AbortSignal
   ): Promise<void> {
     let toggled = false
-    for (let i = 0; i < 10; i++) {
+    let idx = 0
+    let guard = 0
+    while (guard++ < 24) {
       if (signal.aborted) throw new Error('已取消')
       if (wc.isDestroyed()) throw new Error('账号页面已关闭')
       const items =
@@ -1443,23 +1502,24 @@ export class AttachmentManager {
           x: number
           y: number
         }[]>(wc, FIND_SIDEBAR_TARGETS)) ?? []
-      if (!items.length && !toggled) {
-        // 侧栏可能被收起（mac ⌘B / win Ctrl+B 切换显示），展开后重查
+      if (!items.length || idx >= items.length) {
+        if (toggled) break
         toggled = true
-        this.dlog(jobId, accountId, '[draft] no sidebar items, toggle sidebar visible')
-        await this.toggleSidebar(wc, jobId, accountId)
-        await delay(800)
+        this.dlog(
+          jobId,
+          accountId,
+          `[draft] no/used-up sidebar items (${items.length}), trying to expand sidebar`
+        )
+        const ok = await this.ensureSidebarVisible(wc, jobId, accountId, signal)
+        if (!ok) break
+        idx = 0 // 展开后从头尝试候选
         continue
       }
-      const c = items[i]
-      if (!c) {
-        if (toggled) await this.toggleSidebar(wc, jobId, accountId)
-        throw new Error('侧栏没有可用于保存草稿的对话条目或菜单（诊断日志：' + this.logFile + '）')
-      }
+      const c = items[idx++]
       this.dlog(
         jobId,
         accountId,
-        `[draft] try sidebar item ${i} (${c.conv ? '对话' : c.draft ? '草稿' : '菜单'}) at ${c.x},${c.y} text=${c.text.slice(0, 30)}`
+        `[draft] try sidebar item ${idx} (${c.conv ? '对话' : c.draft ? '草稿' : '菜单'}) at ${c.x},${c.y} text=${c.text.slice(0, 30)}`
       )
       const before = (await this.evalJs<NewTaskState>(wc, NEW_TASK_STATE))?.path ?? ''
       await this.clickPoint(wc, c.x, c.y)
@@ -1482,39 +1542,95 @@ export class AttachmentManager {
       }
       this.dlog(jobId, accountId, `[draft] click did not navigate (path=${before}), try next`)
     }
-    throw new Error(`点击侧栏条目未能保存草稿（诊断日志：${this.logFile}）`)
+    if (toggled) await this.dispatchCmdB(wc, jobId, accountId, 'sendInputEvent')
+    throw new Error(
+      `未能通过侧栏保存草稿（候选无效或侧栏无法展开，诊断日志：${this.logFile}）`
+    )
   }
 
-  /** ⌘B（win Ctrl+B）切换豆包侧栏显示 */
-  private async toggleSidebar(
+  /**
+   * 确保侧栏展开：⌘B 两个注入通道逐个试（每发一次就验证宽度，避免连发两次互相抵消），
+   * 快捷键都无效再点击左上角展开按钮逐个验证；返回侧栏是否真正展开。
+   */
+  private async ensureSidebarVisible(
     wc: WebContents,
     jobId: string,
-    accountId: string
+    accountId: string,
+    signal: AbortSignal
+  ): Promise<boolean> {
+    const wide = (): Promise<boolean> =>
+      this.evalJs<boolean>(wc, SIDEBAR_WIDE_CHECK).then((v) => v === true)
+    for (const channel of ['sendInputEvent', 'cdp'] as const) {
+      if (signal.aborted) throw new Error('已取消')
+      if (wc.isDestroyed()) throw new Error('账号页面已关闭')
+      await this.dispatchCmdB(wc, jobId, accountId, channel)
+      await delay(900)
+      if (await wide()) {
+        this.dlog(jobId, accountId, `[draft] sidebar expanded via ${channel} Cmd+B`)
+        return true
+      }
+      this.dlog(jobId, accountId, `[draft] Cmd+B via ${channel} had no effect`)
+    }
+    const btns =
+      (await this.evalJs<{ label: string; x: number; y: number }[]>(
+        wc,
+        FIND_SIDEBAR_TOGGLE
+      )) ?? []
+    for (const b of btns) {
+      if (signal.aborted) throw new Error('已取消')
+      if (wc.isDestroyed()) throw new Error('账号页面已关闭')
+      this.dlog(
+        jobId,
+        accountId,
+        `[draft] click sidebar toggle at ${b.x},${b.y} label=${b.label}`
+      )
+      await this.clickPoint(wc, b.x, b.y)
+      await delay(900)
+      if (await wide()) {
+        this.dlog(jobId, accountId, '[draft] sidebar expanded via toggle button')
+        return true
+      }
+    }
+    this.dlog(jobId, accountId, '[draft] sidebar expand failed (shortcuts + toggle button)')
+    return false
+  }
+
+  /** 发送一次 ⌘B（win Ctrl+B）；channel 指定注入方式，单次发送避免连发两次互相抵消 */
+  private async dispatchCmdB(
+    wc: WebContents,
+    jobId: string,
+    accountId: string,
+    channel: 'sendInputEvent' | 'cdp'
   ): Promise<void> {
     const useMeta = process.platform === 'darwin'
+    const mod: Array<'command' | 'control'> = [useMeta ? 'command' : 'control']
     try {
       wc.focus()
     } catch {
-      // 渲染进程焦点失败不阻塞，CDP 按键通常仍会送达
+      // 渲染进程焦点失败不阻塞，注入按键通常仍会送达
     }
-    const key = { key: 'b', code: 'KeyB', windowsVirtualKeyCode: 66, modifiers: useMeta ? 4 : 2 }
-    const dbg = this.debuggerFor(wc)
-    if (dbg) {
+    if (channel === 'cdp') {
+      const dbg = this.debuggerFor(wc)
+      if (!dbg) {
+        this.dlog(jobId, accountId, '[draft] CDP unavailable for Cmd+B')
+        return
+      }
+      const key = { key: 'b', code: 'KeyB', windowsVirtualKeyCode: 66, modifiers: useMeta ? 4 : 2 }
       try {
         await dbg.sendCommand('Input.dispatchKeyEvent', { ...key, type: 'keyDown' })
         await dbg.sendCommand('Input.dispatchKeyEvent', { ...key, type: 'keyUp' })
-        this.dlog(jobId, accountId, `[draft] sidebar toggle dispatched (${useMeta ? 'Cmd' : 'Ctrl'}+B)`)
-        return
+        this.dlog(jobId, accountId, '[draft] Cmd+B dispatched via CDP')
       } catch (e) {
-        this.dlog(jobId, accountId, `[draft] CDP sidebar toggle error: ${errMsg(e)}`)
+        this.dlog(jobId, accountId, `[draft] CDP Cmd+B error: ${errMsg(e)}`)
       }
+      return
     }
     try {
-      const mod: Array<'command' | 'control'> = [useMeta ? 'command' : 'control']
       wc.sendInputEvent({ type: 'keyDown', keyCode: 'b', modifiers: mod })
       wc.sendInputEvent({ type: 'keyUp', keyCode: 'b', modifiers: mod })
+      this.dlog(jobId, accountId, '[draft] Cmd+B dispatched via sendInputEvent')
     } catch (e) {
-      this.dlog(jobId, accountId, `[draft] sendInputEvent sidebar toggle error: ${errMsg(e)}`)
+      this.dlog(jobId, accountId, `[draft] sendInputEvent Cmd+B error: ${errMsg(e)}`)
     }
   }
 

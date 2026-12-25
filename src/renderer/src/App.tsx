@@ -1562,6 +1562,7 @@ const handleAdd = async (): Promise<void> => {
                         src={`artifactstream://v/${a.id}?thumb=1`}
                         name={a.filename}
                         time={fmtTime(a.time)}
+                        project={a.projectName}
                         onOpen={() => openPreview(a)}
                       />
                     )}
