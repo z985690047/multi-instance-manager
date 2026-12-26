@@ -321,7 +321,12 @@ function startMainApp(): void {
   store = new AccountStore(app.getPath('userData'))
   phrases = new PhraseStore(app.getPath('userData'))
   win = createWindow()
-  manager = new ViewManager(win, store, push)
+  // 下载偏好（每次询问 + 静默目录）读取闭包：manager 与 artifacts 共用
+  const getDownloadPrefs = (): { askPath: boolean; dir: string } => ({
+    askPath: settingsStore.settings.askDownloadPath,
+    dir: settingsStore.settings.downloadDir
+  })
+  manager = new ViewManager(win, store, push, getDownloadPrefs)
   artifacts = new ArtifactManager(push, app.getPath('userData'), (item) => {
     // 项目对话的新产物：总开关开=全部提醒（默认）；总开关关=只提醒手动添加的项目（按项目名匹配）。
     // 不在任何项目里的对话不受配置影响，始终提醒
@@ -362,7 +367,7 @@ function startMainApp(): void {
       dock.setBadge(String(dockBadgeCount))
       if (dockBounceId < 0) dockBounceId = dock.bounce()
     }
-  })
+  }, getDownloadPrefs)
   manager.onViewSession = (ses, id) => artifacts.attach(ses, id)
   manager.onViewCreated = (wc, id) => artifacts.attachView(wc, id)
   // 跟踪账号正在浏览的会话：页面 URL /chat/<id> 或 ?conv_id=<id>，媒体通道产物据此归属当前对话；
@@ -581,6 +586,30 @@ function registerIpc(): void {
     const mode =
       ps?.mode === 'prepend' || ps?.mode === 'replace' ? ps.mode : 'append'
     return settingsStore.updatePhrase({ mode, autoSend: ps?.autoSend === true })
+  })
+  // 设置：下载位置询问开关（开=每次下载弹「另存为」；关=静默存「下载」目录）
+  ipcMain.handle('settings:set-download-ask', (_e, on: boolean) =>
+    settingsStore.updateDownloadAsk(on === true)
+  )
+  // 设置：静默下载目录（空=恢复系统「下载」目录）
+  ipcMain.handle('settings:set-download-dir', (_e, dir: unknown) =>
+    settingsStore.updateDownloadDir(typeof dir === 'string' ? dir : '')
+  )
+  // 目录选择器：主进程弹原生对话框，保证返回的是已存在的目录。
+  // 必须挂到发起调用的窗口（设置窗口）：设置窗口是主窗口的模态子窗口，
+  // 焦点在设置窗口时，挂在主窗口上的 sheet 会被压住弹不出来
+  ipcMain.handle('download:pick-dir', async (_e) => {
+    const opts: Electron.OpenDialogOptions = {
+      title: '选择下载目录',
+      properties: ['openDirectory', 'createDirectory']
+    }
+    const target = BrowserWindow.fromWebContents(_e.sender) ?? win
+    const r =
+      target && !target.isDestroyed()
+        ? await dialog.showOpenDialog(target, opts)
+        : await dialog.showOpenDialog(opts)
+    console.log('[download] pick-dir ->', r.filePaths[0] ?? '(canceled)')
+    return r.canceled || !r.filePaths[0] ? null : r.filePaths[0]
   })
   // 设置窗口：独立 BrowserWindow，主窗口里只发起打开/关闭
   ipcMain.handle('settings:open', () => {

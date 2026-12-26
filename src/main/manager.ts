@@ -47,6 +47,8 @@ export class ViewManager {
   private win: BrowserWindow
   private store: AccountStore
   private push: PushFn
+  /** 读取下载偏好：askPath=每次弹「另存为」；dir=静默下载目录（空=系统「下载」） */
+  private getDownload?: () => { askPath: boolean; dir: string }
 
   /** 会话创建钩子：供产物管理器挂拦截 */
   onViewSession?: (ses: Session, id: string) => void
@@ -66,10 +68,16 @@ export class ViewManager {
   private runPresenceCheck: (() => Promise<void>) | null = null
   private lastPresence: Record<string, Presence> = {} // 最近一轮检测结果，渲染进程挂载后主动拉取用
 
-  constructor(win: BrowserWindow, store: AccountStore, push: PushFn) {
+  constructor(
+    win: BrowserWindow,
+    store: AccountStore,
+    push: PushFn,
+    getDownload?: () => { askPath: boolean; dir: string }
+  ) {
     this.win = win
     this.store = store
     this.push = push
+    this.getDownload = getDownload
   }
 
   private sessionFor(id: string): Session {
@@ -99,8 +107,23 @@ export class ViewManager {
       console.log(
         `[download] will-download total=${item.getTotalBytes()} mime=${item.getMimeType()}`
       )
-      const dir = app.getPath('downloads')
-      let base = item.getFilename() || `download-${Date.now()}`
+      const dir = this.getDownload?.().dir || app.getPath('downloads')
+      const base = item.getFilename() || `download-${Date.now()}`
+      // 「每次下载前询问保存位置」开：弹系统「另存为」（默认路径=下载目录），取消则丢弃本次下载
+      if (this.getDownload?.().askPath === true) {
+        void dialog
+          .showSaveDialog(this.win, { defaultPath: path.join(dir, base) })
+          .then((r) => {
+            if (r.canceled || !r.filePath) {
+              item.cancel()
+              return
+            }
+            item.setSavePath(r.filePath)
+            this.trackDownload(item, r.filePath, path.basename(r.filePath), accountId)
+          })
+        return
+      }
+      // 默认：静默保存到「下载」目录，重名自动编号
       const ext = path.extname(base)
       const stem = path.basename(base, ext)
       let savePath = path.join(dir, base)
@@ -109,37 +132,46 @@ export class ViewManager {
         savePath = path.join(dir, `${stem} (${n++})${ext}`)
       }
       item.setSavePath(savePath)
+      this.trackDownload(item, savePath, base, accountId)
+    })
+  }
 
-      const payload = (status: string, extra: Record<string, unknown> = {}): void => {
-        this.push('download:event', {
-          accountId,
-          status,
-          filename: base,
-          savePath,
-          received: item.getReceivedBytes(),
-          total: item.getTotalBytes(),
-          ...extra
-        })
-      }
-
-      payload('started')
-      let lastLog = Date.now()
-      item.on('updated', (_ev, state) => {
-        if (state === 'progressing' && !item.isPaused()) payload('progressing')
-        // 调试：每秒抽样一次真实进度，确认 total/received 是否符合预期
-        if (Date.now() - lastLog >= 1000) {
-          lastLog = Date.now()
-          console.log(
-            `[download] ${state} received=${item.getReceivedBytes()} total=${item.getTotalBytes()}`
-          )
-        }
+  /** 下载进度跟踪：向前端推送 started/progressing/done|failed（savePath 已确定后调用） */
+  private trackDownload(
+    item: DownloadItem,
+    savePath: string,
+    base: string,
+    accountId: string
+  ): void {
+    const payload = (status: string, extra: Record<string, unknown> = {}): void => {
+      this.push('download:event', {
+        accountId,
+        status,
+        filename: base,
+        savePath,
+        received: item.getReceivedBytes(),
+        total: item.getTotalBytes(),
+        ...extra
       })
-      item.once('done', (_ev, state) => {
-        payload(state === 'completed' ? 'done' : 'failed')
+    }
+
+    payload('started')
+    let lastLog = Date.now()
+    item.on('updated', (_ev, state) => {
+      if (state === 'progressing' && !item.isPaused()) payload('progressing')
+      // 调试：每秒抽样一次真实进度，确认 total/received 是否符合预期
+      if (Date.now() - lastLog >= 1000) {
+        lastLog = Date.now()
         console.log(
-          `[download] done state=${state} received=${item.getReceivedBytes()} total=${item.getTotalBytes()}`
+          `[download] ${state} received=${item.getReceivedBytes()} total=${item.getTotalBytes()}`
         )
-      })
+      }
+    })
+    item.once('done', (_ev, state) => {
+      payload(state === 'completed' ? 'done' : 'failed')
+      console.log(
+        `[download] done state=${state} received=${item.getReceivedBytes()} total=${item.getTotalBytes()}`
+      )
     })
   }
 

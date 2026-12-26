@@ -1,4 +1,4 @@
-import { app, type Session, type WebContents } from 'electron'
+import { app, dialog, type Session, type WebContents } from 'electron'
 import { doubaoSession } from './ua'
 import fs from 'node:fs'
 import { createReadStream, createWriteStream } from 'node:fs'
@@ -598,6 +598,8 @@ export class ArtifactManager {
   private push: PushFn
   /** 刚生成的新产物回调（主进程发系统通知用）；历史回放的产物不会触发 */
   private notifyNew?: (item: ArtifactItem) => void
+  /** 读取下载偏好：askPath=每次弹「另存为」；dir=静默下载目录（空=系统「下载」） */
+  private getDownload?: () => { askPath: boolean; dir: string }
   private logFile: string
   private queue: (() => Promise<void>)[] = []
   private inflight = 0
@@ -617,9 +619,15 @@ export class ArtifactManager {
   private cleaning = false
   private cleanupQueued = false
 
-  constructor(push: PushFn, userDataDir: string, notifyNew?: (item: ArtifactItem) => void) {
+  constructor(
+    push: PushFn,
+    userDataDir: string,
+    notifyNew?: (item: ArtifactItem) => void,
+    getDownload?: () => { askPath: boolean; dir: string }
+  ) {
     this.push = push
     this.notifyNew = notifyNew
+    this.getDownload = getDownload
     this.logFile = path.join(userDataDir, 'artifacts-debug.log')
     this.cacheDir = path.join(userDataDir, 'media-cache')
     this.cacheIndexFile = path.join(this.cacheDir, 'index.json')
@@ -2647,17 +2655,35 @@ export class ArtifactManager {
     if (!item) return false
     // 命名与提醒结算共用 resolveName：会话名是实时学的，入库时定不死，两边必须同一套逻辑
     const name = this.resolveName(item)
-    console.log('[download] 触发', item.id, item.kind, name)
+    // 「每次下载前询问保存位置」开：弹系统「另存为」选位置（默认路径=下载目录），取消则不下载。
+    // 对话框已自带覆盖确认，无需再走 uniquePath 重名编号
+    const prefs = this.getDownload?.()
+    const dir = prefs?.dir || app.getPath('downloads')
+    if (prefs?.askPath === true) {
+      void (async () => {
+        const r = await dialog.showSaveDialog({
+          defaultPath: path.join(dir, name)
+        })
+        if (r.canceled || !r.filePath) return
+        console.log('[download] 触发(询问)', item.id, item.kind, r.filePath)
+        if (item.kind === 'video') void this.downloadVideo(item, name, r.filePath)
+        else void this.streamToFile(item, name, r.filePath)
+      })()
+      return true
+    }
+    // 静默：存到设置的下载目录（默认系统「下载」），重名自动编号
+    const silent = this.uniquePath(name, dir)
+    console.log('[download] 触发', item.id, item.kind, silent)
     // 视频复用缓存那条流：不再为下载单独开第二路同 URL 请求
-    if (item.kind === 'video') void this.downloadVideo(item, name)
-    else void this.streamToFile(item, name)
+    if (item.kind === 'video') void this.downloadVideo(item, name, silent)
+    else void this.streamToFile(item, name, silent)
     return true
   }
 
   /** 视频下载：等本地缓存抓完再复制到「下载」目录，进度直接沿用缓存进度 */
-  private async downloadVideo(item: ArtifactItem, name: string): Promise<void> {
+  private async downloadVideo(item: ArtifactItem, name: string, savePath?: string): Promise<void> {
     const t0 = Date.now()
-    const state = { filename: name, savePath: this.uniquePath(name), received: 0, total: 0 }
+    const state = { filename: name, savePath: savePath ?? this.uniquePath(name), received: 0, total: 0 }
     const e = this.ensureCache(item)
     // 下载命中缓存也算访问，并且复制期间不能让清理删掉这个文件
     e.lastUsed = Date.now()
@@ -2692,7 +2718,7 @@ export class ArtifactManager {
         // ignore
       }
       this.releasePath(state.savePath)
-      await this.streamToFile(item, name)
+      await this.streamToFile(item, name, savePath)
       return
     } finally {
       clearInterval(ticker)
@@ -2715,8 +2741,7 @@ export class ArtifactManager {
    * 并发下载时文件可能还没落盘，existsSync 无法发现冲突，
    * 因此同时用保留集合占位，避免同名下载互相覆盖。
    */
-  private uniquePath(base: string): string {
-    const dir = app.getPath('downloads')
+  private uniquePath(base: string, dir = app.getPath('downloads')): string {
     let p = path.join(dir, base)
     const ext = path.extname(base)
     const stem = path.basename(base, ext)
@@ -2737,9 +2762,9 @@ export class ArtifactManager {
    * total 取 content-length（未知则为 0，前端按「已下载字节」展示），收到多少推多少。
    * 15s 没有新数据视为连接卡死，中断后用 Range 从断点续传（最多 3 次）。
    */
-  private async streamToFile(item: ArtifactItem, name: string): Promise<void> {
+  private async streamToFile(item: ArtifactItem, name: string, savePath?: string): Promise<void> {
     const t0 = Date.now()
-    const state = { filename: name, savePath: this.uniquePath(name), received: 0, total: 0 }
+    const state = { filename: name, savePath: savePath ?? this.uniquePath(name), received: 0, total: 0 }
     const ses = doubaoSession(item.accountId)
     try {
       let started = false

@@ -94,6 +94,10 @@ export interface AppSettings {
   naming: NamingSettings
   phrase: PhraseSettings
   auth: AuthSettings
+  /** 每次下载前弹「另存为」询问保存位置；默认关=静默存下载目录 */
+  askDownloadPath: boolean
+  /** 静默下载的保存目录；空=系统「下载」目录 */
+  downloadDir: string
   /** 应用版本（settings:get 附带，供「关于」展示） */
   version?: string
 }
@@ -165,6 +169,12 @@ export interface Api {
   getSettings(): Promise<AppSettings>
   setNaming(naming: NamingSettings): Promise<AppSettings>
   setPhraseSettings(phrase: PhraseSettings): Promise<AppSettings>
+  /** 下载位置询问开关：开=每次下载弹「另存为」；关=静默存「下载」目录 */
+  setDownloadAsk(on: boolean): Promise<AppSettings>
+  /** 静默下载目录：传空恢复系统「下载」目录 */
+  setDownloadDir(dir: string): Promise<AppSettings>
+  /** 弹系统目录选择器，返回所选目录；取消返回 null */
+  pickDownloadDir(): Promise<string | null>
   /** 主窗口里打开独立设置窗口 */
   openSettings(): Promise<void>
   /** 设置窗口内关闭自己 */

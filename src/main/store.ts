@@ -174,6 +174,10 @@ export interface AppSettings {
   naming: NamingSettings
   phrase: PhraseSettings
   auth: AuthSettings
+  /** 每次下载前弹系统「另存为」询问保存位置；默认关=静默保存到下载目录（重名自动编号） */
+  askDownloadPath: boolean
+  /** 静默下载的保存目录；空=系统「下载」目录；「另存为」的默认路径也用它 */
+  downloadDir: string
   /** 项目新产物提醒总开关：开启=项目里全部提醒（默认）；关闭=只提醒 notifyProjects 里勾选的项目 */
   notifyAll: boolean
   /** 项目新产物提醒：accountId -> 开启提醒的项目 id 列表；notifyAll 开启时不生效 */
@@ -237,6 +241,9 @@ export class SettingsStore {
           serverUrl: resolveAuthServerUrl(au?.serverUrl)
         },
         notifyAll: raw?.notifyAll !== false,
+        askDownloadPath: raw?.askDownloadPath === true,
+        downloadDir:
+          typeof raw?.downloadDir === 'string' ? raw.downloadDir.trim() : '',
         notifyProjects: sanitizeNotifyProjects(raw?.notifyProjects)
       }
     } catch {
@@ -245,6 +252,8 @@ export class SettingsStore {
         phrase: { mode: 'append', autoSend: false },
         auth: { serverUrl: AUTH_SERVER_DEFAULT },
         notifyAll: true,
+        askDownloadPath: false,
+        downloadDir: '',
         notifyProjects: {}
       }
     }
@@ -252,14 +261,11 @@ export class SettingsStore {
 
   update(naming: NamingSettings): AppSettings {
     this.settings = {
+      ...this.settings,
       naming: {
         mode: NAMING_MODES.includes(naming.mode) ? naming.mode : 'filename',
         custom: naming.custom.replace(/[\r\n]/g, '').trim().slice(0, 100)
-      },
-      phrase: this.settings.phrase,
-      auth: this.settings.auth,
-      notifyAll: this.settings.notifyAll,
-      notifyProjects: this.settings.notifyProjects
+      }
     }
     this.save()
     return this.settings
@@ -267,14 +273,11 @@ export class SettingsStore {
 
   updatePhrase(phrase: PhraseSettings): AppSettings {
     this.settings = {
-      naming: this.settings.naming,
+      ...this.settings,
       phrase: {
         mode: PHRASE_MODES.includes(phrase.mode) ? phrase.mode : 'append',
         autoSend: phrase.autoSend === true
-      },
-      auth: this.settings.auth,
-      notifyAll: this.settings.notifyAll,
-      notifyProjects: this.settings.notifyProjects
+      }
     }
     this.save()
     return this.settings
@@ -283,10 +286,7 @@ export class SettingsStore {
   /** 整体替换项目提醒配置（入口已按账号/项目整理成合法结构） */
   updateNotifyProjects(p: Record<string, string[]>): AppSettings {
     this.settings = {
-      naming: this.settings.naming,
-      phrase: this.settings.phrase,
-      auth: this.settings.auth,
-      notifyAll: this.settings.notifyAll,
+      ...this.settings,
       notifyProjects: sanitizeNotifyProjects(p)
     }
     this.save()
@@ -296,11 +296,28 @@ export class SettingsStore {
   /** 项目提醒总开关 */
   updateNotifyAll(on: boolean): AppSettings {
     this.settings = {
-      naming: this.settings.naming,
-      phrase: this.settings.phrase,
-      auth: this.settings.auth,
-      notifyAll: on === true,
-      notifyProjects: this.settings.notifyProjects
+      ...this.settings,
+      notifyAll: on === true
+    }
+    this.save()
+    return this.settings
+  }
+
+  /** 下载位置询问开关：开=每次下载弹「另存为」；关=静默存「下载」目录 */
+  updateDownloadAsk(on: boolean): AppSettings {
+    this.settings = {
+      ...this.settings,
+      askDownloadPath: on === true
+    }
+    this.save()
+    return this.settings
+  }
+
+  /** 静默下载目录：空字符串=恢复为系统「下载」目录 */
+  updateDownloadDir(dir: string): AppSettings {
+    this.settings = {
+      ...this.settings,
+      downloadDir: typeof dir === 'string' ? dir.trim() : ''
     }
     this.save()
     return this.settings

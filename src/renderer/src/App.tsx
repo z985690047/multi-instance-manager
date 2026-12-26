@@ -213,9 +213,14 @@ const initW = (key: string, fallback: number, min: number, max: number): number 
 /** 设置面板内容：渲染在独立设置窗口（#settings hash 路由），左侧分类 tab，右侧设置内容 */
 function SettingsContent({ onClose }: { onClose: () => void }) {
   const api = window.api
-  const [tab, setTab] = useState<'naming' | 'phrase' | 'notify' | 'account' | 'about'>('naming')
+  const [tab, setTab] = useState<
+    'naming' | 'phrase' | 'notify' | 'download' | 'account' | 'about'
+  >('naming')
   const [naming, setNaming] = useState<NamingSettings | null>(null)
   const [phrase, setPhrase] = useState<PhraseSettings | null>(null)
+  // 「下载」：每次下载前弹「另存为」询问保存位置 + 静默下载目录（空=系统「下载」）
+  const [dlAsk, setDlAsk] = useState(false)
+  const [dlDir, setDlDir] = useState('')
   const [version, setVersion] = useState('')
   const [savedTip, setSavedTip] = useState(false)
   const [actCode, setActCode] = useState<string | null>(null)
@@ -230,6 +235,8 @@ function SettingsContent({ onClose }: { onClose: () => void }) {
     void api.getSettings().then((s) => {
       setNaming({ mode: s.naming.mode, custom: s.naming.custom })
       setPhrase(s.phrase ?? { mode: 'append', autoSend: false })
+      setDlAsk(s.askDownloadPath === true)
+      setDlDir(typeof s.downloadDir === 'string' ? s.downloadDir : '')
       setVersion(s.version ?? '')
     })
     void api.authStatus().then((s) => setActCode(s.activated ? s.code : null))
@@ -280,6 +287,20 @@ function SettingsContent({ onClose }: { onClose: () => void }) {
     void api.setNotifyAll(on).then(flashSaved)
   }
 
+  // 更改静默下载目录：弹系统目录选择器，选中后立即保存生效
+  const pickDownloadDir = (): void => {
+    void api.pickDownloadDir().then((dir) => {
+      if (!dir) return
+      setDlDir(dir)
+      void api.setDownloadDir(dir).then(flashSaved)
+    })
+  }
+  // 恢复默认下载目录（系统「下载」）
+  const resetDownloadDir = (): void => {
+    setDlDir('')
+    void api.setDownloadDir('').then(flashSaved)
+  }
+
   // 白名单增删：先本地更新再提交（主进程会推送同步到主窗口）
   const addNotifyName = (acc: string, name: string): void => {
     const n = name.trim()
@@ -312,11 +333,14 @@ function SettingsContent({ onClose }: { onClose: () => void }) {
   const doCheck = (): void => void api.checkForUpdates()
   const doDownload = (): void => void api.downloadUpdate()
   let updState = '点击「检查更新」获取最新版本'
-  let updBtn: { label: string; fn: () => void } | null = { label: '检查更新', fn: doCheck }
+  let updBtn: { label: string; fn: () => void; disabled?: boolean } | null = {
+    label: '检查更新',
+    fn: doCheck
+  }
   if (upSnap) {
     if (upSnap.status === 'checking') {
       updState = '正在检查更新…'
-      updBtn = null
+      updBtn = { label: '检查中…', fn: doCheck, disabled: true }
     } else if (upSnap.status === 'none') {
       updState = '已是最新版本'
     } else if (upSnap.status === 'available') {
@@ -324,7 +348,7 @@ function SettingsContent({ onClose }: { onClose: () => void }) {
       updBtn = { label: '立即更新', fn: doDownload }
     } else if (upSnap.status === 'downloading') {
       updState = updPct !== null ? `正在下载新版本 ${upSnap.latest}（${updPct}%）` : '正在下载新版本…'
-      updBtn = null
+      updBtn = { label: '更新中…', fn: doDownload, disabled: true }
     } else if (upSnap.status === 'ready') {
       updState = '安装包已下载，打开后拖入「应用程序」完成安装'
       updBtn = { label: '打开安装包', fn: () => api.installUpdate() }
@@ -356,13 +380,16 @@ function SettingsContent({ onClose }: { onClose: () => void }) {
         <div className="settings-body">
           <nav className="settings-side">
             <button className={tab === 'naming' ? 'on' : ''} onClick={() => setTab('naming')}>
-              同步文件
+              同步文件命名
             </button>
             <button className={tab === 'phrase' ? 'on' : ''} onClick={() => setTab('phrase')}>
               快捷短语
             </button>
             <button className={tab === 'notify' ? 'on' : ''} onClick={() => setTab('notify')}>
               新产物提醒
+            </button>
+            <button className={tab === 'download' ? 'on' : ''} onClick={() => setTab('download')}>
+              下载
             </button>
             <button className={tab === 'account' ? 'on' : ''} onClick={() => setTab('account')}>
               账号
@@ -557,6 +584,44 @@ function SettingsContent({ onClose }: { onClose: () => void }) {
                 </div>
               </>
             )}
+            {tab === 'download' && (
+              <>
+                <p className="settings-desc">产物面板下载与豆包页面内下载的保存方式。</p>
+                <label className={`settings-opt ${dlAsk ? 'on' : ''}`}>
+                  <input
+                    type="checkbox"
+                    checked={dlAsk}
+                    onChange={(e) => {
+                      setDlAsk(e.target.checked)
+                      void api.setDownloadAsk(e.target.checked).then(flashSaved)
+                    }}
+                  />
+                  <span className="opt-main">
+                    <span className="opt-label">每次下载前询问保存位置</span>
+                    <span className="opt-desc">
+                      开启后每次下载弹系统「另存为」，选位置和文件名；关闭则自动保存到下方目录，重名自动编号
+                    </span>
+                  </span>
+                </label>
+                <div className="settings-group">保存位置</div>
+                <div className="dl-dir-row">
+                  <span className="dl-dir-path" title={dlDir || undefined}>
+                    {dlDir || '系统「下载」目录（默认）'}
+                  </span>
+                  <button className="settings-reset" onClick={pickDownloadDir}>
+                    更改…
+                  </button>
+                  {dlDir && (
+                    <button className="settings-reset" onClick={resetDownloadDir}>
+                      恢复默认
+                    </button>
+                  )}
+                </div>
+                <div className="settings-hint">
+                  询问保存位置时，「另存为」也默认打开这里的目录；下载完成后可在右下角提示里打开文件位置。
+                </div>
+              </>
+            )}
             {tab === 'account' && (
               <div className="settings-account">
                 <div className="account-avatar">{(actCode || '?').charAt(0)}</div>
@@ -573,7 +638,11 @@ function SettingsContent({ onClose }: { onClose: () => void }) {
                 <div className="about-update">
                   <span className="about-upd-state">{updState}</span>
                   {updBtn && (
-                    <button className="about-upd-btn" onClick={updBtn.fn}>
+                    <button
+                      className="about-upd-btn"
+                      onClick={updBtn.fn}
+                      disabled={updBtn.disabled}
+                    >
                       {updBtn.label}
                     </button>
                   )}

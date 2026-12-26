@@ -43,6 +43,9 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.invoke('settings:set-naming', naming),
   setPhraseSettings: (ps: { mode: string; autoSend: boolean }) =>
     ipcRenderer.invoke('settings:set-phrase', ps),
+  setDownloadAsk: (on: boolean) => ipcRenderer.invoke('settings:set-download-ask', on),
+  setDownloadDir: (dir: string) => ipcRenderer.invoke('settings:set-download-dir', dir),
+  pickDownloadDir: () => ipcRenderer.invoke('download:pick-dir'),
   openSettings: () => ipcRenderer.invoke('settings:open'),
   closeSettings: () => ipcRenderer.invoke('settings:close'),
   openSync: () => ipcRenderer.invoke('sync:open'),
