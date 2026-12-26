@@ -274,29 +274,19 @@ function createLoginWindow(): void {
 let verifyResult: 'unbound' | 'offline' | null = null
 
 /**
- * 已有本地激活凭证：打开激活窗的同时联网核验绑定关系（严格在线校验）。
- * 服务器确认绑定 → 直接进主应用；已解绑/绑到其他设备 → 清凭证并回激活；
- * 网络不可达 → 回激活窗提示检查网络（断网不可用）。
+ * 已有本地激活凭证：先后台联网核验绑定关系（严格在线校验），期间不显示任何
+ * 窗口，核验通过直接进主应用（激活窗不再闪现）；已解绑/绑到其他设备 → 清凭
+ * 证并弹激活窗提示重新激活；网络不可达 → 弹激活窗提示检查网络（断网不可用）。
  */
 async function bootActivatedApp(): Promise<void> {
-  createLoginWindow()
   const r = await auth.verifyOnline(settingsStore.settings.auth.serverUrl)
   if (r === 'ok') {
-    // 验证期间用户可能已手动重新激活走 enterApp（loginWin 置空），避免重复启动
-    if (!loginWin || loginWin.isDestroyed()) return
     startMainApp()
-    loginWin.destroy()
-    loginWin = null
     return
   }
-  // unbound 且窗口仍存在（未被重新激活销毁）才清凭证，避免误删验证期间刚激活的凭证
   verifyResult = r
-  if (r === 'unbound' && loginWin && !loginWin.isDestroyed()) {
-    auth.invalidate()
-  }
-  if (loginWin && !loginWin.isDestroyed()) {
-    loginWin.webContents.send('auth:verify-result', r)
-  }
+  if (r === 'unbound') auth.invalidate()
+  createLoginWindow()
 }
 
 /** 激活相关 IPC：激活门禁窗口与主窗口共用 preload，必须在门禁阶段就注册 */function registerAuthIpc(): void {
