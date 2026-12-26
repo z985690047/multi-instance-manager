@@ -1693,14 +1693,16 @@ const handleAdd = async (): Promise<void> => {
                         onOpen={() => openPreview(a)}
                       />
                     )}
-                    <div className="art-meta" title={a.prompt ?? a.filename}>
+                    <div className="art-meta" title={a.filename}>
                       <span className="dot" style={{ background: acc?.color ?? '#ccc' }} title={acc?.name} />
                       <span className="aname">{acc?.name ?? '未知账号'}</span>
                       <button className="dl" onClick={() => void api.downloadArtifact(a.id)}>
                         下载
                       </button>
                     </div>
-                    {a.prompt && <div className="art-prompt">{a.prompt}</div>}
+                    <div className="art-name" title={a.filename}>
+                      {a.filename}
+                    </div>
                   </div>
                 )
               })}
