@@ -9,6 +9,7 @@ import { createTray, setTrayAlert, setTrayOpenHandler } from './tray'
 import { ArtifactManager } from './artifacts'
 import { AttachmentManager, PASTE_TEXT_INTO_EDITOR } from './attach'
 import { IS_MAC } from './platform'
+import { attachContextMenu } from './context-menu'
 import { registerUpdaterIpc, UpdateManager, type UpdateSnapshot } from './updater'
 
 // electron.d.ts 里 App 是全局命名空间 Electron 下的接口（模块 'electron' 只是
@@ -106,6 +107,8 @@ function createWindow(): BrowserWindow {
     clearDockAttention()
   })
 
+  attachContextMenu(w.webContents, w)
+
   // 关闭 = 隐藏到托盘
   w.on('close', (e) => {
     if (!app.isQuitting) {
@@ -164,6 +167,7 @@ function createSettingsWindow(): void {
   })
   w.once('ready-to-show', () => w.show())
   w.setMenu(null)
+  attachContextMenu(w.webContents, w)
   // 同一渲染入口，用 hash 路由区分：#settings 只渲染设置面板
   if (process.env['ELECTRON_RENDERER_URL']) {
     void w.loadURL(process.env['ELECTRON_RENDERER_URL'] + '/#settings')
@@ -211,6 +215,7 @@ function createSyncWindow(): void {
   })
   w.once('ready-to-show', () => w.show())
   w.setMenu(null)
+  attachContextMenu(w.webContents, w)
   // 同一渲染入口，用 hash 路由区分：#sync 只渲染同步文件面板
   if (process.env['ELECTRON_RENDERER_URL']) {
     void w.loadURL(process.env['ELECTRON_RENDERER_URL'] + '/#sync')
@@ -256,6 +261,7 @@ function createLoginWindow(): void {
   })
   w.once('ready-to-show', () => w.show())
   w.setMenu(null)
+  attachContextMenu(w.webContents, w)
   // 同一渲染入口，用 hash 路由区分：#login 只渲染登录面板
   if (process.env['ELECTRON_RENDERER_URL']) {
     void w.loadURL(process.env['ELECTRON_RENDERER_URL'] + '/#login')

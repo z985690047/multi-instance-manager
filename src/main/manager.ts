@@ -1,6 +1,7 @@
-import { app, BrowserWindow, WebContentsView, type Session } from 'electron'
+import { app, BrowserWindow, dialog, WebContentsView, type DownloadItem, type Session } from 'electron'
 import { doubaoSession } from './ua'
 import { ensureFpPreload, fpPreloadArgs } from './fp'
+import { attachContextMenu } from './context-menu'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { AccountStore, Account } from './store'
@@ -162,6 +163,7 @@ export class ViewManager {
     this.onViewCreated?.(view.webContents, id)
     // 跟踪页面 URL（豆包是 SPA，会话切换走页内跳转，did-navigate-in-page 也会触发）
     const wc = view.webContents
+    attachContextMenu(wc, this.win)
     wc.on('did-navigate', (_e, url) => this.onViewNavigate?.(id, url))
     // did-navigate-in-page 对 iframe 导航同样触发，只认主框，避免 iframe URL 污染会话归属
     wc.on('did-navigate-in-page', (_e, url, isMainFrame) => {
